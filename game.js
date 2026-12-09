@@ -639,6 +639,49 @@ function weightedPick(list) {
   return list[list.length - 1];
 }
 
+// gemini_v1 新增：飾品輔助查詢與最大生命重算（殘破懷錶 -15% Max HP）
+function getHeroAccessory() {
+  return (hero && hero.equip && hero.equip.accessory) ? hero.equip.accessory : null;
+}
+
+function hasAccessory(accId) {
+  const acc = getHeroAccessory();
+  return !!(acc && acc.id === accId);
+}
+
+function getHeroSword() {
+  if (!hero || !hero.equip) return null;
+  if (hero.equip.heroSword && hero.equip.heroSword.isHeroSword) return hero.equip.heroSword;
+  if (hero.equip.accessory && hero.equip.accessory.isHeroSword) return hero.equip.accessory;
+  return null;
+}
+
+function recalcHeroMaxHp() {
+  if (!hero) return;
+  const baseMax = typeof hero.baseMaxHp === "number" ? hero.baseMaxHp : HERO_BASE.hp;
+  const nextMax = hasAccessory("broken_pocket_watch")
+    ? Math.max(10, Math.floor(baseMax * 0.85))
+    : baseMax;
+  hero.maxHp = nextMax;
+  if (hero.hp > hero.maxHp) hero.hp = hero.maxHp;
+}
+
+function equipHeroAccessory(relic) {
+  if (!hero || !hero.equip) return;
+  hero.equip.accessory = relic ? { ...relic } : null;
+  recalcHeroMaxHp();
+}
+
+function getAvailableAccessoryPool() {
+  if (typeof ACCESSORIES === "undefined" || !Array.isArray(ACCESSORIES)) return [];
+  const curId = getHeroAccessory() ? getHeroAccessory().id : null;
+  return ACCESSORIES.filter(a => {
+    if (a.id === curId) return false;
+    if (a.mode === "poker" && gameMode !== "poker") return false;
+    return true;
+  });
+}
+
 // 格式化單件裝備顯示文字
 function itemText(item) {
   if (!item) return "無";
@@ -667,17 +710,46 @@ function calcStats(base, equip, allowAccessory = true) {
   let magAtk = (equip.magWeapon && equip.magWeapon.isTesterItem)
     ? TESTER_STAT_VAL
     : (base.magAtk || 0) + (equip.magWeapon ? equip.magWeapon.magAtk : 0) + bBonus;
-  const physDef = (equip.armor && equip.armor.isTesterItem)
+  let physDef = (equip.armor && equip.armor.isTesterItem)
     ? TESTER_STAT_VAL
     : (base.physDef || 0) + (equip.armor ? equip.armor.physDef : 0) + bBonus;
-  const magDef = (equip.armor && equip.armor.isTesterItem)
+  let magDef = (equip.armor && equip.armor.isTesterItem)
     ? TESTER_STAT_VAL
     : (base.magDef || 0) + (equip.armor ? equip.armor.magDef : 0) + bBonus;
   const shield = (base.shield || 0) + (equip.shield ? equip.shield.shield : 0);
 
-  if (allowAccessory && equip.accessory && equip.accessory.atkMult && equip.accessory.atkMult > 1) {
-    physAtk = Math.floor(physAtk * equip.accessory.atkMult);
-    magAtk = Math.floor(magAtk * equip.accessory.atkMult);
+  // gemini_v1：計算前勇者遺物飾品之常駐攻防修飾（測試者 999 無敵套裝維持 999 不被扣減）
+  if (allowAccessory && equip.accessory && !equip.accessory.isHeroSword) {
+    const accId = equip.accessory.id;
+    const isTesterPhysAtk = !!(equip.physWeapon && equip.physWeapon.isTesterItem);
+    const isTesterMagAtk = !!(equip.magWeapon && equip.magWeapon.isTesterItem);
+    const isTesterArmor = !!(equip.armor && equip.armor.isTesterItem);
+    if (accId === "worn_whetstone") {
+      if (!isTesterPhysAtk) physAtk += 6;
+      if (!isTesterMagAtk) magAtk += 6;
+      if (!isTesterArmor) {
+        physDef = Math.max(0, physDef - 4);
+        magDef = Math.max(0, magDef - 4);
+      }
+    } else if (accId === "heavy_iron_cross") {
+      if (!isTesterArmor) {
+        physDef += 5;
+        magDef += 5;
+      }
+    } else if (accId === "diamond_arcane_prism") {
+      if (!isTesterArmor) physDef = Math.max(0, physDef - 4);
+    } else if (accId === "club_ward_amulet") {
+      if (!isTesterArmor) magDef = Math.max(0, magDef - 4);
+    }
+  }
+
+  // 【勇者之劍】與一般飾品獨立共存，套用獨立攻擊倍率
+  const swordObj = (allowAccessory && equip.heroSword && equip.heroSword.isHeroSword)
+    ? equip.heroSword
+    : (allowAccessory && equip.accessory && equip.accessory.isHeroSword ? equip.accessory : null);
+  if (swordObj && swordObj.atkMult && swordObj.atkMult > 1) {
+    physAtk = Math.floor(physAtk * swordObj.atkMult);
+    magAtk = Math.floor(magAtk * swordObj.atkMult);
   }
   return { physAtk, magAtk, physDef, magDef, shield };
 }
@@ -1053,6 +1125,11 @@ function setChoices(list) {
 
 // 渲染第 1 部分（頂部勇者資訊欄：左上角附「測試者」按鈕；第 3 行順序改為「物攻｜物防｜魔攻｜魔防」）與第 2 部分（敵人對戰卡）
 function renderStatus() {
+  if (window.AnimStage && typeof hero !== 'undefined' && hero) {
+    const _fi = (typeof getFloorInfo === 'function') ? getFloorInfo(floor) : { name: '' };
+    const _ec = (typeof countTextEquipPieces === 'function') ? countTextEquipPieces(hero.equip) : 0;
+    window.AnimStage.syncState(floor, _fi ? _fi.name : '', _ec, (typeof enemy !== 'undefined') ? enemy : null);
+  }
   updateEndgameStageBackground();
   const s = calcStats(HERO_BASE, hero.equip, true);
   const curShield = enemy ? hero.shield : s.shield;
@@ -1274,13 +1351,18 @@ function renderStatus() {
   const $drawer = document.getElementById("equip-drawer");
   if ($drawer) {
     $drawer.classList.toggle("hidden", !equipExpanded);
+    const swordItem = getHeroSword();
+    const swordRowHtml = swordItem
+      ? `<div class="equip-drawer-sword-line">神聖誓約：${escapeHtml(itemText(swordItem))}</div>`
+      : "";
     $drawer.innerHTML = `
-      <div class="floating-drawer-header"><span>當前穿戴文字裝備（共 5 格）</span><button type="button" class="mini-btn" id="btn-close-equip-drawer">✕ 關閉</button></div>
+      <div class="floating-drawer-header"><span>當前穿戴裝備（5 格常駐＋前勇者遺物）</span><button type="button" class="mini-btn" id="btn-close-equip-drawer">✕ 關閉</button></div>
       <div>物理武器：${escapeHtml(itemText(hero.equip.physWeapon))}</div>
       <div>魔法武器：${escapeHtml(itemText(hero.equip.magWeapon))}</div>
       <div>裝甲：${escapeHtml(itemText(hero.equip.armor))}</div>
       <div>盾牌：${escapeHtml(itemText(hero.equip.shield))}</div>
-      <div>飾品：${escapeHtml(itemText(hero.equip.accessory))}</div>`;
+      <div class="equip-drawer-relic-line">飾品（前勇者遺物）：${escapeHtml(itemText(hero.equip.accessory))}</div>
+      ${swordRowHtml}`;
     const $btnCloseEq = document.getElementById("btn-close-equip-drawer");
     if ($btnCloseEq) {
       $btnCloseEq.onclick = () => {
@@ -1896,6 +1978,7 @@ async function playStartText() {
 }
 
 async function playDefeatText(customLines) {
+  if (window.AnimStage) window.AnimStage.playHeroDefeat();
   if (skillExpanded || equipExpanded) {
     skillExpanded = false;
     equipExpanded = false;
@@ -2114,6 +2197,12 @@ function buildFloorDeck(fl) {
         type: "camp",
         label: "在營地生火休息，回復 60% 最大生命",
       };
+    } else if (type === "accessory_relic") {
+      return {
+        id: `fl${fl}_card${idx}_${Math.random()}`,
+        type: "accessory_relic",
+        label: "發現前代勇者遺留的飾品箱，探索遺物",
+      };
     } else {
       return {
         id: `fl${fl}_card${idx}_${Math.random()}`,
@@ -2148,6 +2237,7 @@ function newGame(selectedMode) {
   closeHistoryModal();
   closeTesterModal();
   closeSkillChoiceModal();
+  closeAccessoryChoiceModal();
   lastHeroHp = HERO_BASE.hp;
   lastEnemyHp = null;
   lastHeroShield = HERO_BASE.shield;
@@ -2157,11 +2247,12 @@ function newGame(selectedMode) {
 
   hero = {
     hp: HERO_BASE.hp,
+    baseMaxHp: HERO_BASE.hp,
     maxHp: HERO_BASE.hp,
     shield: 0,
     skillShield: 0,
     maxBattleShield: 0,
-    equip: { physWeapon: null, magWeapon: null, armor: null, shield: null, accessory: null },
+    equip: { physWeapon: null, magWeapon: null, armor: null, shield: null, accessory: null, heroSword: null },
     skills: [],
     skillCooldowns: {},
     justReadySkills: {},
@@ -2291,6 +2382,8 @@ function selectCard(card) {
     startBattle(card.monster);
   } else if (card.type === "camp") {
     camp();
+  } else if (card.type === "accessory_relic") {
+    triggerAccessoryCardEvent(advanceAfterEvent);
   } else {
     triggerSkillCardEvent();
   }
@@ -2305,11 +2398,13 @@ function advanceAfterEvent() {
 /* ===== 營地回復（方案 B：營地回復 60% 最大生命 ＋ 第 16.1 版設定 A 肉身文字化侵蝕黑幕過場［選項 3B］） ===== */
 async function camp() {
   setChoices([]);
-  const healTarget = Math.max(1, Math.floor(hero.maxHp * CAMP_HEAL_RATIO));
+  const isHalfHeal = hasAccessory("cracked_coin");
+  const healTarget = Math.max(1, Math.floor(hero.maxHp * CAMP_HEAL_RATIO * (isHalfHeal ? 0.5 : 1)));
   const beforeHp = hero.hp;
   hero.hp = Math.min(hero.maxHp, hero.hp + healTarget);
   const healed = hero.hp - beforeHp;
-  log(`你在營地生火休息（回復 60% 最大生命）。生命回復 ${healed} 點，現在是 ${hero.hp} / ${hero.maxHp}。`);
+  const coinNote = isHalfHeal ? "（【裂紋雙面硬幣】代價：回血量減半）" : "";
+  log(`你在營地生火休息（回復 ${isHalfHeal ? "30%" : "60%"} 最大生命）${coinNote}。生命回復 ${healed} 點，現在是 ${hero.hp} / ${hero.maxHp}。`);
   triggerHeroHealVisual(healed);
 
   const erosionLine = getErosionStoryLine("camp");
@@ -2342,6 +2437,171 @@ function closeSkillChoiceModal() {
     $m.innerHTML = "";
   }
 }
+/* ===== gemini_v1 新增：前代勇者遺物（飾品）三選一事件與小機率額外拾取視窗 ===== */
+function ensureAccessoryChoiceModal() {
+  let $m = document.getElementById("accessory-choice-modal");
+  if (!$m) {
+    $m = document.createElement("div");
+    $m.id = "accessory-choice-modal";
+    $m.className = "hidden";
+    $m.setAttribute("role", "dialog");
+    $m.setAttribute("aria-modal", "true");
+    document.body.appendChild($m);
+  }
+  return $m;
+}
+
+function closeAccessoryChoiceModal() {
+  const $m = document.getElementById("accessory-choice-modal");
+  if ($m) {
+    $m.classList.add("hidden");
+    $m.innerHTML = "";
+  }
+}
+
+function buildAccessoryCardHtml(acc, idx) {
+  const isPoker = acc.mode === "poker";
+  const rectCls = isPoker ? "acc-choice-rect acc-suit-poker" : "acc-choice-rect";
+  const badgeCls = isPoker ? "acc-badge poker-suit" : "acc-badge";
+  return `
+    <button type="button" class="${rectCls}" data-acc-idx="${idx}">
+      <div class="rect-top">
+        <span class="rect-name">【${escapeHtml(acc.name)}】</span>
+        <span class="${badgeCls}">${escapeHtml(acc.suitBadge || "前勇者遺物")}</span>
+      </div>
+      <div class="acc-buff-line">✦ 增益：${escapeHtml(acc.buffText)}</div>
+      <div class="acc-cost-line">✕ 代價：${escapeHtml(acc.costText)}</div>
+      <div class="acc-flavor-line">${escapeHtml(acc.flavor || "")}</div>
+    </button>`;
+}
+
+async function triggerAccessoryCardEvent(onDone) {
+  setChoices([]);
+  const pool = getAvailableAccessoryPool();
+  const drawCnt = (typeof ACCESSORY_DRAW_COUNT !== "undefined") ? ACCESSORY_DRAW_COUNT : 3;
+  const candidates = drawFromDeck(pool, drawCnt);
+
+  if (candidates.length === 0) {
+    log("你打開了前代勇者留下的木匣，裡面已經空無一物。", "dim");
+    setChoices([{ label: "繼續前進", action: onDone }]);
+    return;
+  }
+
+  const loreLine = (typeof ACCESSORY_EVENT_LORE_LINES !== "undefined" && ACCESSORY_EVENT_LORE_LINES.length > 0)
+    ? randomPick(ACCESSORY_EVENT_LORE_LINES)
+    : "你發現了前代勇者遺留的實物飾品箱，沒有半點文字侵蝕的氣息……";
+  log(loreLine, "hit");
+  await playStorySequence([loreLine]);
+
+  log("飾品箱中靜靜擺放著三件前代勇者的遺物（皆為實物遺物，不影響文字侵蝕與徒手通關）：", "big");
+  candidates.forEach((acc, idx) => {
+    log(`${idx + 1}. 【${acc.name}】（${acc.suitBadge}）— 增益：${acc.buffText}｜代價：${acc.costText}`);
+  });
+  const curAcc = getHeroAccessory();
+  const curInfo = curAcc
+    ? `目前配戴飾品：【${curAcc.name}】（${curAcc.desc}）`
+    : "目前配戴飾品：無";
+  log(curInfo, "dim");
+  renderStatus();
+
+  const $modal = ensureAccessoryChoiceModal();
+  const cardsHtml = candidates.map((acc, idx) => buildAccessoryCardHtml(acc, idx)).join("");
+  $modal.innerHTML = `
+    <div class="skill-choice-container">
+      <div class="skill-choice-header">【前勇者的遺物箱】請選擇 1 件飾品（或放棄）</div>
+      <div class="skill-choice-sub">${escapeHtml(curInfo)}</div>
+      <div class="skill-choice-cards">${cardsHtml}</div>
+      <div class="skill-choice-footer">
+        <button type="button" class="skill-skip-btn" id="btn-acc-skip">放棄（不裝備飾品）</button>
+      </div>
+    </div>`;
+  $modal.classList.remove("hidden");
+
+  $modal.querySelectorAll(".acc-choice-rect").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const idx = parseInt(btn.getAttribute("data-acc-idx"), 10);
+      const picked = candidates[idx];
+      if (!picked) return;
+      closeAccessoryChoiceModal();
+      const prev = getHeroAccessory();
+      equipHeroAccessory(picked);
+      if (prev) {
+        log(`你卸下了【${prev.name}】，配戴了前勇者遺物【${picked.name}】！`, "big");
+      } else {
+        log(`你配戴了前勇者遺物【${picked.name}】！`, "big");
+      }
+      log(`✦ 增益：${picked.buffText}`, "hit");
+      log(`✕ 代價：${picked.costText}`, "text-curse");
+      renderStatus();
+      setChoices([{ label: "繼續前進", action: onDone }]);
+    });
+  });
+
+  const $skipBtn = document.getElementById("btn-acc-skip");
+  if ($skipBtn) {
+    $skipBtn.addEventListener("click", () => {
+      closeAccessoryChoiceModal();
+      log("你謹慎地闔上了遺物箱，沒有配戴任何飾品。", "dim");
+      renderStatus();
+      setChoices([{ label: "繼續前進", action: onDone }]);
+    });
+  }
+}
+
+function offerSingleAccessory(relic, sourceLabel, onDone) {
+  if (!relic) {
+    onDone();
+    return;
+  }
+  setChoices([]);
+  const curAcc = getHeroAccessory();
+  const curInfo = curAcc
+    ? `目前配戴飾品：【${curAcc.name}】（${curAcc.desc}）`
+    : "目前配戴飾品：無";
+  log(`【意外收穫】${sourceLabel}竟藏著一件前代勇者遺留的飾品：【${relic.name}】（${relic.suitBadge}）！`, "big");
+  log(`✦ 增益：${relic.buffText}｜✕ 代價：${relic.costText}`);
+  log(curInfo, "dim");
+  renderStatus();
+
+  const $modal = ensureAccessoryChoiceModal();
+  const cardHtml = buildAccessoryCardHtml(relic, 0);
+  $modal.innerHTML = `
+    <div class="skill-choice-container">
+      <div class="skill-choice-header">【意外發現前勇者遺物】${escapeHtml(sourceLabel)}</div>
+      <div class="skill-choice-sub">${escapeHtml(curInfo)}</div>
+      <div class="skill-choice-cards">${cardHtml}</div>
+      <div class="skill-choice-footer">
+        <button type="button" class="skill-skip-btn" id="btn-acc-single-skip">放棄（保留現有飾品）</button>
+      </div>
+    </div>`;
+  $modal.classList.remove("hidden");
+
+  const $cardBtn = $modal.querySelector(".acc-choice-rect");
+  if ($cardBtn) {
+    $cardBtn.addEventListener("click", () => {
+      closeAccessoryChoiceModal();
+      const prev = getHeroAccessory();
+      equipHeroAccessory(relic);
+      if (prev) {
+        log(`你卸下了【${prev.name}】，配戴了前勇者遺物【${relic.name}】！`, "big");
+      } else {
+        log(`你配戴了前勇者遺物【${relic.name}】！`, "big");
+      }
+      renderStatus();
+      onDone();
+    });
+  }
+  const $skipBtn = document.getElementById("btn-acc-single-skip");
+  if ($skipBtn) {
+    $skipBtn.addEventListener("click", () => {
+      closeAccessoryChoiceModal();
+      log(`你放棄了前勇者遺物【${relic.name}】。`, "dim");
+      renderStatus();
+      onDone();
+    });
+  }
+}
+
 
 async function triggerSkillCardEvent() {
   setChoices([]);
@@ -2509,9 +2769,18 @@ async function triggerPortalChestFlow() {
           await playEquipTextAnim(match[1]);
         }
 
-        // 5. 播放傳送門全螢幕文字動畫（延長至 3.0 秒，變暗＋黃字淡出＋白色掃描線雙重閃爍，支援點擊跳過）
-        await playFadeOutTextScreen("踏入扭曲的原典傳送門...", "#ffd23f", true, 3000);
-        await enterNextFloorPortal();
+        const proceedToPortal = async () => {
+          // 5. 播放傳送門全螢幕文字動畫（延長至 3.0 秒，變暗＋黃字淡出＋白色掃描線雙重閃爍，支援點擊跳過）
+          await playFadeOutTextScreen("踏入扭曲的原典傳送門...", "#ffd23f", true, 3000);
+          await enterNextFloorPortal();
+        };
+        const chestChance = (typeof CHEST_ACCESSORY_BONUS_CHANCE !== "undefined") ? CHEST_ACCESSORY_BONUS_CHANCE : 0.15;
+        const bonusPool = getAvailableAccessoryPool();
+        if (bonusPool.length > 0 && Math.random() < chestChance) {
+          offerSingleAccessory(randomPick(bonusPool), `第 ${floor} 層跨層寶箱夾層`, proceedToPortal);
+        } else {
+          await proceedToPortal();
+        }
       }
     },
     {
@@ -2519,15 +2788,28 @@ async function triggerPortalChestFlow() {
       action: async () => {
         setChoices([]);
         log(`你放棄了 ${item.name}。`);
-        // 放棄更換時直接播放傳送門動畫（3.0 秒，支援點擊跳過）
-        await playFadeOutTextScreen("踏入扭曲的原典傳送門...", "#ffd23f", true, 3000);
-        await enterNextFloorPortal();
+        const proceedToPortal = async () => {
+          // 放棄更換時直接播放傳送門動畫（3.0 秒，支援點擊跳過）
+          await playFadeOutTextScreen("踏入扭曲的原典傳送門...", "#ffd23f", true, 3000);
+          await enterNextFloorPortal();
+        };
+        const chestChance = (typeof CHEST_ACCESSORY_BONUS_CHANCE !== "undefined") ? CHEST_ACCESSORY_BONUS_CHANCE : 0.15;
+        const bonusPool = getAvailableAccessoryPool();
+        if (bonusPool.length > 0 && Math.random() < chestChance) {
+          offerSingleAccessory(randomPick(bonusPool), `第 ${floor} 層跨層寶箱夾層`, proceedToPortal);
+        } else {
+          await proceedToPortal();
+        }
       }
     }
   ]);
 }
 
 async function enterNextFloorPortal() {
+  if (window.AnimStage) {
+    const _nf = (typeof getFloorInfo === 'function') ? getFloorInfo(floor + 1) : { name: '' };
+    await window.AnimStage.playPortalWalk(floor + 1, _nf ? _nf.name : '');
+  }
   const portalErosionLine = getErosionStoryLine("portal");
   if (portalErosionLine) {
     await playStorySequence([portalErosionLine]);
@@ -2537,9 +2819,14 @@ async function enterNextFloorPortal() {
   round = 1;
   floorSkillPageCount = 0;
   floorDeck = buildFloorDeck(floor);
-  hero.maxHp += FLOOR_HP_BONUS;
+  hero.baseMaxHp = (typeof hero.baseMaxHp === "number" ? hero.baseMaxHp : hero.maxHp) + FLOOR_HP_BONUS;
+  const oldMax = hero.maxHp;
+  recalcHeroMaxHp();
+  const actualMaxGain = hero.maxHp - oldMax;
+  const isHalfHeal = hasAccessory("cracked_coin");
+  const portalHealTarget = isHalfHeal ? Math.max(1, Math.floor(FLOOR_HP_BONUS * 0.5)) : FLOOR_HP_BONUS;
   const beforeHp = hero.hp;
-  hero.hp = Math.min(hero.maxHp, hero.hp + FLOOR_HP_BONUS);
+  hero.hp = Math.min(hero.maxHp, hero.hp + portalHealTarget);
   const healed = hero.hp - beforeHp;
   const fInfo = getFloorInfo(floor);
 
@@ -2550,7 +2837,8 @@ async function enterNextFloorPortal() {
     log(portalErosionLine, cnt > 0 ? "text-curse" : "hit");
   }
   log(`你踏入傳送門，成功抵達第 ${floor} 層【${fInfo.name}】！`, "big");
-  log(`跨層祝福發動：勇者最大生命 +${FLOOR_HP_BONUS}，並回復 ${FLOOR_HP_BONUS} 點生命（目前生命 ${hero.hp} / ${hero.maxHp}）。`, "hit");
+  const coinPortalNote = isHalfHeal ? "（【裂紋雙面硬幣】代價：回血量減半）" : "";
+  log(`跨層祝福發動：勇者最大生命 +${actualMaxGain}，並回復 ${portalHealTarget} 點生命${coinPortalNote}（目前生命 ${hero.hp} / ${hero.maxHp}）。`, "hit");
   log(`── 進入第 ${floor} 層【${fInfo.name}】：${fInfo.desc}`, "big");
   presentRound();
   triggerHeroHealVisual(healed);
@@ -2772,8 +3060,9 @@ function showAttackButtons() {
   if (!enemy || !hero || hero.hp <= 0) return;
   const wPhys = hero.equip.physWeapon ? hero.equip.physWeapon.name : "徒手";
   const wMag = hero.equip.magWeapon ? hero.equip.magWeapon.name : "基礎魔力";
-  const hasSwordMult = (hero.equip.accessory && hero.equip.accessory.isHeroSword && hero.equip.accessory.atkMult > 1);
-  const swordTag = hasSwordMult ? `［勇者之劍×${hero.equip.accessory.atkMult}］` : "";
+  const swordObj = getHeroSword();
+  const hasSwordMult = !!(swordObj && swordObj.atkMult > 1);
+  const swordTag = hasSwordMult ? `［勇者之劍×${swordObj.atkMult}］` : "";
 
   const hasChargeEnh = Array.isArray(hero.chargeBuffs) && hero.chargeBuffs.length > 0;
   const hasAtkEnh = !!(hero.turnBuff && (hero.turnBuff.applyBurn || hero.turnBuff.defIgnoreRatio > 0 || hero.turnBuff.leechHpRatio > 0));
@@ -2829,7 +3118,18 @@ async function useCombatSkill(sk) {
 
   setChoices([]);
   hero.usedSkillThisTurn = sk.id;
-  hero.skillCooldowns[sk.id] = sk.cd; // 完整冷卻間隔回合制：施放當回合設定為 cd，且本回合結束不遞減
+  const effSkillCd = hasAccessory("broken_pocket_watch") ? Math.max(1, sk.cd - 1) : sk.cd;
+  hero.skillCooldowns[sk.id] = effSkillCd; // 完整冷卻間隔回合制（若配戴【殘破懷錶】則冷卻上限 -1，最低 1）
+
+  // 【焦黑旅人斗篷】代價：每次施放任何技能時消耗 4 點生命（最低降至 1 血，不致死）
+  if (hasAccessory("charred_traveler_cloak")) {
+    const cloakCost = Math.min(Math.max(0, hero.hp - 1), 4);
+    if (cloakCost > 0) {
+      hero.hp = Math.max(1, hero.hp - cloakCost);
+      log(`【焦黑旅人斗篷】代價發動：施放技能額外消耗 ${cloakCost} 點生命（目前生命 ${hero.hp} / ${hero.maxHp}）！`, "text-curse");
+      renderStatus();
+    }
+  }
 
   const s = calcStats(HERO_BASE, hero.equip, true);
   const highAtk = Math.max(s.physAtk, s.magAtk);
@@ -2913,7 +3213,9 @@ async function useCombatSkill(sk) {
   // ── B. 跳過攻擊之技能（直接結算效果，跳過本回合擲骰／抽牌與普攻階段；蓄力 Buff 附加於下次普攻並支援多層疊加） ──
   if (sk.id === "shield_slash") {
     // 【破盾斬】：敵人面板畫出 X 形交叉紅色刀光，不震動螢幕
-    const baseDmg = Math.floor(highAtk * 1.4);
+    const rawBaseDmg = Math.floor(highAtk * 1.4);
+    const hasCloakBoost = hasAccessory("charred_traveler_cloak");
+    const baseDmg = hasCloakBoost ? Math.floor(rawBaseDmg * 1.25) : rawBaseDmg;
     const enemyShieldBefore = enemy.shield;
     const enemyHpBefore = enemy.hp;
     const shdBroken = Math.min(enemy.shield, baseDmg * 2);
@@ -2943,7 +3245,8 @@ async function useCombatSkill(sk) {
     if (shdBroken > 0) parts.push(`護盾 −${shdBroken}`);
     if (hpDmg > 0) parts.push(`生命 −${hpDmg}`);
     const lockSuffix = lockedByBarrier ? `；亂碼障壁鎖血 ${lockHp}，溢出傷害被吸收` : "";
-    const mainLine = `勇者施放【破盾斬】［必中｜雙倍破盾］ ➔ 造成 ${shdBroken + hpDmg} 點破障重擊！（${parts.join("，") || "0 傷害"}${lockSuffix}）`;
+    const cloakTag = hasCloakBoost ? "｜焦黑旅人斗篷+25%" : "";
+    const mainLine = `勇者施放【破盾斬】［必中｜雙倍破盾${cloakTag}］ ➔ 造成 ${shdBroken + hpDmg} 點破障重擊！（${parts.join("，") || "0 傷害"}${lockSuffix}）`;
     const formulaLine = `基礎值 ${baseDmg}（較高攻 ${highAtk} × 1.4）➔ 破盾消耗 ${baseUsed}（雙倍擊碎 ${shdBroken} 盾），剩餘 ${hpDmg} 直扣生命`;
     logCombatReport(true, mainLine, formulaLine);
     if (hero.chargeBuffs && hero.chargeBuffs.length > 0) {
@@ -2964,7 +3267,9 @@ async function useCombatSkill(sk) {
     renderStatus();
     await playDialogueMicroGlow("glow-dark-red", 720);
 
-    const trueDmg = Math.floor(calcCost * 2.5 + highAtk * 0.6);
+    const rawTrueDmg = Math.floor(calcCost * 2.5 + highAtk * 0.6);
+    const hasCloakBoost = hasAccessory("charred_traveler_cloak");
+    const trueDmg = hasCloakBoost ? Math.floor(rawTrueDmg * 1.25) : rawTrueDmg;
     const slashP = enemyPanelSlashAnim("slash-x-red");
     await sleep(110);
     const lockHp = (typeof PHASE2_BOSS_HALF_HP_LOCK !== "undefined") ? PHASE2_BOSS_HALF_HP_LOCK : 67;
@@ -2977,7 +3282,8 @@ async function useCombatSkill(sk) {
     }
     renderStatus();
     const lockSuffix = lockedByBarrier ? `，亂碼障壁鎖血 ${lockHp}` : "";
-    const mainLine = `勇者施放【捨身決絕】［消耗 ${actualCost} 點生命｜真實傷害］ ➔ 造成 ${trueDmg} 點真實傷害！（生命 −${trueDmg}${lockSuffix}）`;
+    const cloakTag = hasCloakBoost ? "｜焦黑旅人斗篷+25%" : "";
+    const mainLine = `勇者施放【捨身決絕】［消耗 ${actualCost} 點生命｜真實傷害${cloakTag}］ ➔ 造成 ${trueDmg} 點真實傷害！（生命 −${trueDmg}${lockSuffix}）`;
     const formulaLine = `消耗生命 ${calcCost} × 2.5 + 較高攻 ${highAtk} × 60% = ${trueDmg} 無視防盾真實傷害`;
     logCombatReport(true, mainLine, formulaLine);
     if (hero.chargeBuffs && hero.chargeBuffs.length > 0) {
@@ -3200,6 +3506,9 @@ async function startBattle(template) {
   }
   hero.shield = calcStats(HERO_BASE, hero.equip, true).shield;
   hero.skillShield = 0;
+  if (hasAccessory("blood_oath_ring")) {
+    hero.shield = 0;
+  }
   hero.maxBattleShield = hero.shield;
   lastHeroShield = hero.shield;
   lastEnemyShield = enemy.shield;
@@ -3214,6 +3523,7 @@ async function startBattle(template) {
   });
 
   // 播放「戰鬥開始了！！！」漸隱動畫，並從對話框頂部拉下專屬戰鬥對話框
+  if (window.AnimStage && enemy) window.AnimStage.setBattleEnemy(enemy);
   await openBattleDrawerAnim(enemy.name);
 
   log(`對手是${enemy.name}！`, "big");
@@ -3244,7 +3554,30 @@ async function startBattle(template) {
   if (enemy.type === "chaos" && !enemy.isPhase2Boss) {
     refreshChaosWeakness(true);
   }
+
+  // gemini_v1：開戰觸發前勇者飾品效果（染血誓約指環、沉重鐵十字架、紅心溫熱吊墜）
+  if (hasAccessory("blood_oath_ring")) {
+    log("【染血誓約指環】代價發動：本場戰鬥開局裝備基礎護盾歸零（技能黃盾不受影響）！", "text-curse");
+  }
+  if (hasAccessory("heavy_iron_cross")) {
+    addHeroSkillShield(6, true);
+    log(`【沉重鐵十字架】發動：開局額外獲得 +6 點黃色護盾（目前護盾 ${hero.shield}）！`, "hit");
+  }
+  if (hasAccessory("heart_warm_pendant")) {
+    const heartCost = Math.min(Math.max(0, hero.hp - 1), 5);
+    if (heartCost > 0) {
+      hero.hp = Math.max(1, hero.hp - heartCost);
+      log(`【紅心溫熱吊墜】代價發動：開戰扣除 ${heartCost} 點生命（目前生命 ${hero.hp} / ${hero.maxHp}）！`, "text-curse");
+    }
+  }
   renderStatus();
+
+  // 【殘破懷錶】：所有戰鬥必定由勇者先攻
+  if (hasAccessory("broken_pocket_watch")) {
+    log("【殘破懷錶】逆轉指針發動：勇者搶得先機，必定先攻！", "hit");
+    await beginHeroTurn();
+    return;
+  }
 
   // 決定先攻：單數勇者先、雙數對手先（依模式使用 0–20 擲骰或 A–K 抽撲克牌）
   let r;
@@ -3368,7 +3701,7 @@ function dealDamage(attackerName, atkType, atk, def, target, dice, cardInfo, opt
 
   const isAce = (cardInfo.rank === "A") || !!cardInfo.forceAcePierce;
   const isKing = (dice === POKER_KING_PIERCE_VAL);
-  const ignoreShield = (isAce || isKing);
+  const ignoreShield = (isAce || isKing || !!options.forceIgnoreShield);
   const effDef = isAce ? Math.floor(baseDefAfterSkill * POKER_ACE_DEF_MULT) : baseDefAfterSkill;
 
   let dmg = Math.max(0, effAtk + dice - effDef);
@@ -3550,13 +3883,70 @@ async function heroAttack(atkType) {
     await rollDiceAnim("勇者", HERO_COLOR, dice, labelNote, forceMaxRoll);
   }
 
+  // gemini_v1：前勇者飾品普攻結算修飾（裂紋雙面硬幣、沉重鐵十字架、焦黑旅人斗篷、撲克四大花色遺物）
+  let effDefIgnoreRatio = defIgnoreRatio;
+  let forceIgnoreShield = false;
+  let heartRelicHeal = 0;
+  let clubRelicTriggered = false;
+
+  // 1. 裂紋雙面硬幣：低點數保底（骰子 0–8 ➔ 10 且免 0 失手；撲克 2–5 ➔ 7，不影響 A=1 穿刺）
+  if (hasAccessory("cracked_coin") && !forceMaxRoll) {
+    if (gameMode === "dice" && dice >= 0 && dice <= 8) {
+      dice = 10;
+      extraTags.push("裂紋雙面硬幣：點數保底→10");
+    } else if (gameMode === "poker" && dice >= 2 && dice <= 5) {
+      dice = 7;
+      extraTags.push("裂紋雙面硬幣：點數保底→7");
+    }
+  }
+
+  // 2. 沉重鐵十字架：普通攻擊點數 -3（最低降至 1，不觸發骰子 0 失手）
+  if (hasAccessory("heavy_iron_cross") && !forceMaxRoll && dice > 0) {
+    dice = Math.max(1, dice - 3);
+    extraTags.push("沉重鐵十字架：點數−3");
+  }
+
+  // 3. 焦黑旅人斗篷：強化普攻最終傷害 +25%
+  const isSkillEnhancedNormal = (activeCharges.length > 0) || !!(hero.turnBuff && (hero.turnBuff.applyBurn || defIgnoreRatio > 0 || hero.turnBuff.leechHpRatio > 0 || hero.turnBuff.leechShieldRatio > 0));
+  if (hasAccessory("charred_traveler_cloak") && isSkillEnhancedNormal) {
+    finalDmgMult = Math.round(finalDmgMult * 1.25 * 10000) / 10000;
+    extraTags.push("焦黑旅人斗篷：強化普攻+25%");
+  }
+
+  // 4. 撲克四大花色專屬遺物
+  if (gameMode === "poker" && drawnCard && drawnCard.suit) {
+    const skey = drawnCard.suit.key;
+    if (hasAccessory("spade_broken_emblem")) {
+      if (skey === "S") {
+        effDefIgnoreRatio = Math.min(0.85, effDefIgnoreRatio + 0.35);
+        if (!isMag) atkVal += 4;
+        extraTags.push(isMag ? "黑桃殘鋒徽章：無視35%防禦" : "黑桃殘鋒徽章：無視35%防禦＋物攻+4");
+      } else if (skey === "H" || skey === "D") {
+        finalDmgMult = Math.round(finalDmgMult * 0.80 * 10000) / 10000;
+        extraTags.push("黑桃殘鋒徽章代價：紅花色傷害−20%");
+      }
+    } else if (hasAccessory("heart_warm_pendant") && skey === "H") {
+      heartRelicHeal = 6;
+      if (isMag) atkVal += 3;
+      extraTags.push(isMag ? "紅心溫熱吊墜：回血6＋魔攻+3" : "紅心溫熱吊墜：回血6");
+    } else if (hasAccessory("diamond_arcane_prism") && skey === "D") {
+      forceIgnoreShield = true;
+      if (isMag) atkVal += 4;
+      extraTags.push(isMag ? "方塊奧術稜鏡：無視護盾＋魔攻+4" : "方塊奧術稜鏡：無視護盾");
+    } else if (hasAccessory("club_ward_amulet") && skey === "C") {
+      clubRelicTriggered = true;
+      extraTags.push("梅花守護護符：+5黃盾＋冷卻−1");
+    }
+  }
+
   const enemyShieldBefore = Math.max(0, enemy.shield);
   const enemyHpBefore = Math.max(0, enemy.hp);
   const heroTarget = { shield: enemy.shield, hp: enemy.hp };
   const report = dealDamage("勇者", atkType, atkVal, defVal, heroTarget, dice, drawnCard, {
-    defIgnoreRatio,
+    defIgnoreRatio: effDefIgnoreRatio,
     finalDmgMult,
     ignoreHalfShield,
+    forceIgnoreShield,
     extraTags,
   });
   const lockHp = (typeof PHASE2_BOSS_HALF_HP_LOCK !== "undefined") ? PHASE2_BOSS_HALF_HP_LOCK : 67;
@@ -3596,6 +3986,7 @@ async function heroAttack(atkType) {
     slashExtraClasses.push("slash-overload-25x");
   }
 
+  if (window.AnimStage) window.AnimStage.playHeroSlash();
   const slashP = enemyPanelSlashAnim(slashVariant, slashExtraClasses);
   await sleep(slashVariant === "slash-hit" ? 85 : 115);
   enemy.shield = heroTarget.shield;
@@ -3639,6 +4030,44 @@ async function heroAttack(atkType) {
   const hitP = enemyHitAnim(enemyLostHp, enemyShieldState);
   await Promise.all([slashP, hitP, buffFlyP]);
   await sleep(260);
+
+  // gemini_v1：普攻命中後結算前勇者飾品效果（染血誓約指環、紅心溫熱吊墜、梅花守護護符）
+  if (attackHit && report.dmg > 0 && hasAccessory("blood_oath_ring")) {
+    const ringHeal = Math.max(1, Math.ceil(report.dmg * 0.25));
+    const beforeHp = hero.hp;
+    hero.hp = Math.min(hero.maxHp, hero.hp + ringHeal);
+    const actualHeal = hero.hp - beforeHp;
+    if (actualHeal > 0) {
+      log(`【染血誓約指環】發動：吸取造成傷害的 25%，回復 ${actualHeal} 點生命（目前生命 ${hero.hp} / ${hero.maxHp}）！`, "hit");
+      triggerHeroHealVisual(actualHeal);
+    }
+    renderStatus();
+  }
+  if (heartRelicHeal > 0) {
+    const beforeHp = hero.hp;
+    hero.hp = Math.min(hero.maxHp, hero.hp + heartRelicHeal);
+    const actualHeal = hero.hp - beforeHp;
+    if (actualHeal > 0) {
+      log(`【紅心溫熱吊墜】發動：抽到 ♥紅心，立即回復 ${actualHeal} 點生命（目前生命 ${hero.hp} / ${hero.maxHp}）！`, "hit");
+      triggerHeroHealVisual(actualHeal);
+    }
+    renderStatus();
+  }
+  if (clubRelicTriggered) {
+    addHeroSkillShield(5, true);
+    let cdReducedCount = 0;
+    if (hero.skills && hero.skillCooldowns) {
+      hero.skills.forEach(sk => {
+        if ((hero.skillCooldowns[sk.id] || 0) > 0) {
+          hero.skillCooldowns[sk.id] = Math.max(0, hero.skillCooldowns[sk.id] - 1);
+          cdReducedCount++;
+        }
+      });
+    }
+    const cdMsg = cdReducedCount > 0 ? "，且冷卻中技能冷卻額外 −1 回合" : "";
+    log(`【梅花守護護符】發動：抽到 ♣梅花，獲得 +5 點黃色護盾（目前護盾 ${hero.shield}）${cdMsg}！`, "hit");
+    renderStatus();
+  }
 
   // 結算攻擊命中後的附加技能效果（墨焰燃蝕、文字汲取、文字汲盾），並讓對應 Buff 標籤化為光點飛走
   if (attackHit && hero.turnBuff) {
@@ -3738,6 +4167,7 @@ async function finishHeroTurnAndEnemyAct(didAttackAction) {
   // 一階段魔王半血掙扎加劇（首次進入半血時保底於緊接之敵方回合觸發意識掙扎演出，並將後續每回合機率提升至 30%）
   if (enemy.isBoss && !enemy.halfHpTriggered && enemy.hp <= enemy.maxHp * BOSS_STRUGGLE_HP_RATIO) {
     enemy.halfHpTriggered = true;
+      if (window.AnimStage) window.AnimStage.triggerBoss2Awaken();
     enemy.forceNextStruggle = true;
   }
 
@@ -3850,6 +4280,7 @@ async function enemyAttack() {
       log(whisperLine, "text-curse");
       if (Math.random() < 0.5) {
         enemy.hp = Math.max(0, enemy.hp - BOSS_STRUGGLE_SELF_DMG);
+        if (window.AnimStage) await window.AnimStage.playBossSelfStab();
         log(`${BOSS_STRUGGLE_SELF_HIT_TEXT}（${enemy.name}生命 −${BOSS_STRUGGLE_SELF_DMG}，目前生命 ${enemy.hp} / ${enemy.maxHp}）`, "text-curse");
         renderStatus();
         await playStorySequence([whisperLine, BOSS_STRUGGLE_SELF_HIT_TEXT]);
@@ -3903,14 +4334,15 @@ async function enemyAttack() {
     extraEnemyTags.push(`全神蓄勢：減傷${Math.round(targetDmgReduceRatio * 100)}%`);
   }
 
+  if (window.AnimStage) window.AnimStage.playEnemyAttack();
   const report = dealDamage(enemy.name, atkType, atkVal, defVal, target, dice, drawnCard, {
     targetDmgReduceRatio,
     targetCrystalWall,
     extraTags: extraEnemyTags,
   });
 
-  // 檢查是否觸發飾品【勇者之劍】殘魂免疫致命傷（方案 B：最多 2 次，鎖 1 血並重鑄滿額護盾，每次倍率下降 0.15）
-  const acc = hero.equip.accessory;
+  // 檢查是否觸發神聖誓約【勇者之劍】殘魂免疫致命傷（方案 B：最多 2 次，鎖 1 血並重鑄滿額護盾，每次倍率下降 0.15）
+  const acc = getHeroSword();
   if (target.hp <= 0 && acc && acc.isHeroSword && acc.blocksLeft > 0) {
     acc.blocksLeft--;
     acc.atkMult = Math.max(1.0, Math.round((acc.atkMult - HERO_SWORD_BLOCK_DECAY) * 100) / 100);
@@ -4094,6 +4526,7 @@ async function enemyAttack() {
 
 async function winBattle() {
   setChoices([]);
+  if (window.AnimStage) window.AnimStage.playEnemyDefeat();
 
   // 一階段魔王被擊敗：收回戰鬥拉簾並進入前代勇者真相過場（第十六版 v16）
   if (enemy.isBoss) {
@@ -4108,6 +4541,7 @@ async function winBattle() {
         log(line, "hit");
       }
       await playStorySequence(UNARMED_EGG_TEXTS);
+      if (window.AnimStage) window.AnimStage.playHeroVictory();
       log("【特殊完勝結局：純粹血肉之奇蹟】你連精神世界的心魔都無從誕生，徹底粉碎了文字魔王的詛咒！", "big");
       setChoices([
         { label: "再玩一次", action: showReplayModeChoices },
@@ -4116,9 +4550,9 @@ async function winBattle() {
       return;
     }
 
-    // 正常路線：文字魔王倒下後，勇者發現其身分為「前代勇者」，獲得【勇者之劍】（共 8 句文字消失效果）
+    // 正常路線：文字魔王倒下後，勇者發現其身分為「前代勇者」，獲得【勇者之劍】（與一般飾品獨立共存，共 8 句文字消失效果）
     const swordItem = { ...HERO_SWORD_ITEM };
-    hero.equip.accessory = swordItem;
+    hero.equip.heroSword = swordItem;
     const healGain = Math.max(1, Math.floor(hero.maxHp * HERO_SWORD_HEAL_RATIO));
     const beforeHp = hero.hp;
     hero.hp = Math.min(hero.maxHp, hero.hp + healGain);
@@ -4153,7 +4587,8 @@ async function winBattle() {
     hero.wordSealCleared = true;
     renderStatus();
     sep();
-    const hasRemainingSoul = !!(hero.equip.accessory && hero.equip.accessory.isHeroSword && hero.equip.accessory.blocksLeft > 0);
+    const swordObj = getHeroSword();
+    const hasRemainingSoul = !!(swordObj && swordObj.isHeroSword && swordObj.blocksLeft > 0);
     const victoryLines = (hasRemainingSoul && typeof PHASE2_VICTORY_WITH_SOUL_TEXTS !== "undefined")
       ? PHASE2_VICTORY_WITH_SOUL_TEXTS
       : PHASE2_VICTORY_TEXTS;
@@ -4162,6 +4597,7 @@ async function winBattle() {
     }
     await playTrueNameCollapseAnim(PHASE2_BOSS_TRUE_NAME);
     await playStorySequence(victoryLines);
+    if (window.AnimStage) window.AnimStage.playHeroVictory();
     log(`【勝利結局：血肉重鑄】你成功擊潰真魔王「${PHASE2_BOSS_TRUE_NAME}」，奪回血肉之身並拯救了村落！`, "big");
     setChoices([
       { label: "再玩一次", action: showReplayModeChoices },
@@ -4196,7 +4632,16 @@ async function winBattle() {
         log(defeatMsg, "big");
         const drop = randomPick(defeatedEnemy.items);
         log(`${defeatedEnemy.name}掉落了一件${SLOT_NAME[drop.slot]}：${itemText(drop)}。`);
-        offerItem(drop, advanceAfterEvent);
+        const afterDrop = () => {
+          const chaosChance = (typeof CHAOS_ACCESSORY_DROP_CHANCE !== "undefined") ? CHAOS_ACCESSORY_DROP_CHANCE : 0.15;
+          const bonusPool = getAvailableAccessoryPool();
+          if (defeatedEnemy.type === "chaos" && bonusPool.length > 0 && Math.random() < chaosChance) {
+            offerSingleAccessory(randomPick(bonusPool), `擊敗渾沌怪「${defeatedEnemy.name}」後`, advanceAfterEvent);
+          } else {
+            advanceAfterEvent();
+          }
+        };
+        offerItem(drop, afterDrop);
       }
     }
   ]);

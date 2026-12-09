@@ -3010,3 +3010,150 @@ body.endgame-stage-boss2-rage #battle-drawer {
   35%  { opacity: 1; transform: translateY(0%); }
   100% { opacity: 0; transform: translateY(30%); }
 }
+
+
+/* =========================================================
+   gemini_v1 新增：前勇者飾品選擇彈窗與裝備抽屜飾品／勇者之劍共存樣式
+   ========================================================= */
+#accessory-choice-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 36;
+  background: rgba(0, 0, 0, 0.88);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  gap: 12px;
+  overflow-y: auto;
+}
+#accessory-choice-modal.hidden {
+  display: none !important;
+}
+.acc-choice-rect {
+  width: 100%;
+  background: #0a0b12;
+  border: 1.5px solid rgba(192, 132, 252, 0.62);
+  border-left: 5px solid #c084fc;
+  border-radius: 3px;
+  padding: 12px 15px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: #e8e8e8;
+  font-family: inherit;
+  box-shadow: 0 0 12px rgba(192, 132, 252, 0.16);
+  transition: transform 90ms ease, box-shadow 160ms ease, background-color 160ms ease, border-color 160ms ease;
+}
+.acc-choice-rect.acc-suit-poker {
+  border-color: rgba(255, 210, 63, 0.65);
+  border-left-color: #ffd23f;
+  box-shadow: 0 0 12px rgba(255, 210, 63, 0.16);
+}
+@media (hover: hover) and (pointer: fine) {
+  .acc-choice-rect:hover {
+    background: #170f24;
+    border-color: #d8b4fe;
+    box-shadow: 0 0 18px rgba(192, 132, 252, 0.42);
+  }
+  .acc-choice-rect.acc-suit-poker:hover {
+    background: #1c1708;
+    border-color: #ffe066;
+    box-shadow: 0 0 18px rgba(255, 210, 63, 0.42);
+  }
+}
+.acc-choice-rect:active {
+  transform: translateY(1px) scale(0.99);
+}
+.acc-choice-rect .rect-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.acc-choice-rect .rect-name {
+  font-size: 16.5px;
+  font-weight: bold;
+  color: #ffffff;
+  letter-spacing: 1px;
+}
+.acc-badge {
+  font-size: 11.5px;
+  padding: 2px 7px;
+  border-radius: 2px;
+  border: 1px solid rgba(192, 132, 252, 0.65);
+  color: #e9d5ff;
+  background: rgba(192, 132, 252, 0.14);
+}
+.acc-badge.poker-suit {
+  border-color: rgba(255, 210, 63, 0.72);
+  color: #ffe58f;
+  background: rgba(255, 210, 63, 0.14);
+}
+.acc-buff-line {
+  font-size: 13.5px;
+  color: #6ee7b7;
+  line-height: 1.5;
+}
+.acc-cost-line {
+  font-size: 13px;
+  color: #ff8080;
+  line-height: 1.5;
+}
+.acc-flavor-line {
+  font-size: 12px;
+  color: #9aa3b2;
+  font-style: italic;
+  margin-top: 2px;
+}
+.equip-drawer-relic-line {
+  color: #e9d5ff;
+}
+.equip-drawer-sword-line {
+  color: #ffd23f;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(255, 210, 63, 0.35);
+}
+
+/* ==================== gemini_v2 暗黑16位元像素動畫舞台 ==================== */
+.anim-stage-wrap {
+  position: relative;
+  width: 100%;
+  margin: 0 0 8px 0;
+  background: #020306;
+  border: 1px solid #2b3448;
+  border-radius: 6px;
+  overflow: hidden;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.72);
+}
+#anim-stage-canvas {
+  width: 100%;
+  height: auto;
+  max-height: 250px;
+  aspect-ratio: 960 / 420;
+  display: block;
+  object-fit: cover;
+  image-rendering: pixelated;
+}
+.anim-stage-wrap.collapsed #anim-stage-canvas {
+  display: none;
+}
+.anim-stage-hud {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  background: rgba(6, 8, 15, 0.92);
+  border-top: 1px solid #1e2636;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+.anim-stage-wrap.collapsed .anim-stage-hud {
+  border-top: none;
+}

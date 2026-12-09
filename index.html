@@ -130,6 +130,13 @@
 <div id="game" class="hidden">
   <div id="status"></div>
   <div id="enemy-panel" class="hidden"><div class="enemy-panel-slash" aria-hidden="true"></div></div>
+  <div id="anim-stage-wrap" class="anim-stage-wrap">
+    <canvas id="anim-stage-canvas" width="960" height="420"></canvas>
+    <div class="anim-stage-hud">
+      <span id="anim-stage-label">第 1 層【殘墨林徑】｜探索中｜勇者侵蝕 0%</span>
+      <button type="button" id="btn-toggle-anim-stage" class="mini-btn">🎬 收合舞台</button>
+    </div>
+  </div>
   <div id="dialogue-stage">
     <div id="log" aria-live="polite"></div>
     <div id="battle-intro-overlay" aria-hidden="true">
@@ -173,6 +180,8 @@
 
 <script src="config.js"></script>
 <script src="data.js"></script>
+<script src="sprites_v2.js"></script>
+<script src="anim_stage.js"></script>
 <script src="game.js"></script>
 </body>
 </html>
