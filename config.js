@@ -293,7 +293,7 @@ const START_PROLOGUE_TEXTS = [
 
 // 每層幕後事件池（第 1–5 回合，對玩家完全隱藏牌庫資訊）：
 // 4 個固定事件：2 個打鬥 (monster)、1 個回復 (camp)、1 個技能 (skill_camp)
-// 第 5 個隨機事件：從 ["monster", "camp", "skill_camp"] 中隨機抽 1 個
+// 第 5 個隨機事件：從 ["monster", "camp", "skill_camp", "accessory_relic"] 中隨機抽 1 個
 const FIXED_FLOOR_CARDS = ["monster", "monster", "camp", "skill_camp"];
 const RANDOM_FIFTH_POOL = ["monster", "camp", "skill_camp", "accessory_relic"];
 
@@ -319,7 +319,7 @@ const SLOT_NAME = {
 
 // 標題畫面文字
 const TITLE_TEXT = "勇者與魔王";
-const TITLE_SUB = "一款純文字冒險 RPG";
+const TITLE_SUB = "暗黑像素 × 文字冒險 RPG";
 
 // 遊戲介紹文字（第十一版同步局內技能系統規則）
 const INTRO_STORY = [

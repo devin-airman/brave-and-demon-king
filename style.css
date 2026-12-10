@@ -3121,10 +3121,19 @@ body.endgame-stage-boss2-rage #battle-drawer {
 }
 
 /* ==================== gemini_v2 暗黑16位元像素動畫舞台 ==================== */
+#status,
+#enemy-panel,
+#choices {
+  flex-shrink: 0;
+}
+#dialogue-stage {
+  min-height: 130px;
+}
 .anim-stage-wrap {
   position: relative;
+  flex-shrink: 0;
   width: 100%;
-  margin: 0 0 8px 0;
+  margin: 0;
   background: #020306;
   border: 1px solid #2b3448;
   border-radius: 6px;
@@ -3134,7 +3143,7 @@ body.endgame-stage-boss2-rage #battle-drawer {
 #anim-stage-canvas {
   width: 100%;
   height: auto;
-  max-height: 250px;
+  max-height: 230px;
   aspect-ratio: 960 / 420;
   display: block;
   object-fit: cover;
@@ -3156,4 +3165,34 @@ body.endgame-stage-boss2-rage #battle-drawer {
 }
 .anim-stage-wrap.collapsed .anim-stage-hud {
   border-top: none;
+}
+@media (max-height: 820px) {
+  #anim-stage-canvas {
+    max-height: 175px;
+  }
+  #game {
+    padding: 10px 14px;
+    gap: 8px;
+    overflow-y: auto;
+  }
+}
+@media (max-height: 700px) {
+  #anim-stage-canvas {
+    max-height: 140px;
+  }
+  #dialogue-stage {
+    min-height: 110px;
+  }
+}
+@media (max-width: 480px) {
+  #anim-stage-canvas {
+    max-height: 150px;
+  }
+  #game {
+    overflow-y: auto;
+  }
+  .anim-stage-hud {
+    font-size: 11px;
+    padding: 4px 8px;
+  }
 }

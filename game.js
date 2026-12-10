@@ -509,7 +509,7 @@ function getHeroActiveBuffItems() {
     if (hero.turnBuff.crystalWall) {
       items.push({
         key: "turn_crystal_wall",
-        label: "［💎晶化：護盾減傷50%＋破盾免傷］",
+        label: "［💎晶化：護盾減傷50%＋破盾／穿盾免傷］",
         category: "defense",
         color: "#ffd23f",
       });
@@ -533,7 +533,7 @@ function getHeroActiveBuffItems() {
     if (hero.turnBuff.leechHpRatio && hero.turnBuff.leechHpRatio > 0) {
       items.push({
         key: "turn_word_leech",
-        label: "［🩸汲取：普攻吸血35%］",
+        label: "［🩸汲取：普攻吸血50%］",
         category: "attack",
         color: "#ff4d4d",
       });
@@ -541,7 +541,7 @@ function getHeroActiveBuffItems() {
     if (hero.turnBuff.leechShieldRatio && hero.turnBuff.leechShieldRatio > 0) {
       items.push({
         key: "turn_word_shield_leech",
-        label: "［🛡️汲盾：普攻轉盾35%］",
+        label: "［🛡️汲盾：普攻轉盾40%］",
         category: "defense",
         color: "#ffd23f",
       });
@@ -639,7 +639,7 @@ function weightedPick(list) {
   return list[list.length - 1];
 }
 
-// gemini_v1 新增：飾品輔助查詢與最大生命重算（殘破懷錶 -15% Max HP）
+// gemini_v1 新增：飾品輔助查詢與最大生命重算（殘破懷錶 -10% Max HP）
 function getHeroAccessory() {
   return (hero && hero.equip && hero.equip.accessory) ? hero.equip.accessory : null;
 }
@@ -660,7 +660,7 @@ function recalcHeroMaxHp() {
   if (!hero) return;
   const baseMax = typeof hero.baseMaxHp === "number" ? hero.baseMaxHp : HERO_BASE.hp;
   const nextMax = hasAccessory("broken_pocket_watch")
-    ? Math.max(10, Math.floor(baseMax * 0.85))
+    ? Math.max(10, Math.floor(baseMax * 0.90))
     : baseMax;
   hero.maxHp = nextMax;
   if (hero.hp > hero.maxHp) hero.hp = hero.maxHp;
@@ -733,13 +733,13 @@ function calcStats(base, equip, allowAccessory = true) {
       }
     } else if (accId === "heavy_iron_cross") {
       if (!isTesterArmor) {
-        physDef += 5;
-        magDef += 5;
+        physDef += 2;
+        magDef += 2;
       }
     } else if (accId === "diamond_arcane_prism") {
-      if (!isTesterArmor) physDef = Math.max(0, physDef - 4);
+      if (!isTesterArmor) physDef = Math.max(0, physDef - 2);
     } else if (accId === "club_ward_amulet") {
-      if (!isTesterArmor) magDef = Math.max(0, magDef - 4);
+      if (!isTesterArmor) magDef = Math.max(0, magDef - 2);
     }
   }
 
@@ -1032,11 +1032,29 @@ function jumpToTesterFloor(targetFloor, targetRound = 1) {
   round = targetRound;
   floorSkillPageCount = 0;
   floorDeck = buildFloorDeck(floor);
-  hero.maxHp = HERO_BASE.hp + (floor - 1) * FLOOR_HP_BONUS;
+  hero.battleStatBonus = 0;
+  hero.chargeBuffs = [];
+  hero.pendingDesperateBreak = false;
+  hero.turnBuff = {};
+  hero.usedSkillThisTurn = null;
+  hero.justReadySkills = {};
+  hero.trueNameStunActive = false;
+  lastRenderedBuffKeys = new Set();
+  if ($dialogueStage) {
+    $dialogueStage.classList.remove("crystal-wall-active", "charge-dmg-reduce-active");
+  }
+  if ($status) {
+    $status.classList.remove("status-dmg-reduce-active", "status-dmg-reduce-hit");
+  }
+  hero.baseMaxHp = HERO_BASE.hp + (floor - 1) * FLOOR_HP_BONUS;
+  recalcHeroMaxHp();
   hero.hp = hero.maxHp;
   equipTesterSuit();
 
   const fInfo = getFloorInfo(floor);
+  if (window.AnimStage && typeof window.AnimStage.resetStage === "function") {
+    window.AnimStage.resetStage(floor, fInfo.name, countTextEquipPieces(hero.equip));
+  }
   $log.innerHTML = "";
   log(`【測試者模式】已裝備無敵套裝（物理武器 999、魔法武器 999、物理防禦 999、魔法防禦 999），並傳送至第 ${floor} 層【${fInfo.name}】（第 ${round} 回合）！`, "big");
   presentRound();
@@ -1522,6 +1540,12 @@ function renderStatus() {
 }
 
 /* ===== 第 16.1 版升級：通用「可點擊／按鍵跳過」等待工具（讓全遊戲所有文字動畫皆支援點擊跳過） ===== */
+function isSkipKeyEvent(e) {
+  if (!e) return false;
+  const k = e.key;
+  return k === "Enter" || k === " " || k === "Spacebar" || k === "Escape";
+}
+
 function waitSkippableMs(durationMs) {
   return new Promise(resolve => {
     let done = false;
@@ -1530,22 +1554,28 @@ function waitSkippableMs(durationMs) {
       if (done) return;
       done = true;
       if (timer) clearTimeout(timer);
-      window.removeEventListener("pointerdown", onSkip, true);
-      window.removeEventListener("keydown", onSkip, true);
+      window.removeEventListener("pointerdown", onPointerSkip, true);
+      window.removeEventListener("keydown", onKeySkip, true);
       resolve(true);
     };
-    const onSkip = (e) => {
+    const onPointerSkip = (e) => {
       e.preventDefault();
       e.stopPropagation();
       finish();
     };
-    window.addEventListener("pointerdown", onSkip, { capture: true, once: true });
-    window.addEventListener("keydown", onSkip, { capture: true, once: true });
+    const onKeySkip = (e) => {
+      if (!isSkipKeyEvent(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      finish();
+    };
+    window.addEventListener("pointerdown", onPointerSkip, { capture: true });
+    window.addEventListener("keydown", onKeySkip, { capture: true });
     timer = setTimeout(() => {
       if (done) return;
       done = true;
-      window.removeEventListener("pointerdown", onSkip, true);
-      window.removeEventListener("keydown", onSkip, true);
+      window.removeEventListener("pointerdown", onPointerSkip, true);
+      window.removeEventListener("keydown", onKeySkip, true);
       resolve(false);
     }, durationMs);
   });
@@ -1750,8 +1780,8 @@ async function storyTextAnim(text, customDuration = STORY_BOSS_LINE_MS) {
     const cleanup = () => {
       if (finished) return;
       finished = true;
-      window.removeEventListener("pointerdown", onSkip, true);
-      window.removeEventListener("keydown", onSkip, true);
+      window.removeEventListener("pointerdown", onPointerSkip, true);
+      window.removeEventListener("keydown", onKeySkip, true);
       if (anim) {
         try { anim.cancel(); } catch (e) {}
       }
@@ -1759,14 +1789,20 @@ async function storyTextAnim(text, customDuration = STORY_BOSS_LINE_MS) {
       resolve();
     };
 
-    const onSkip = (e) => {
+    const onPointerSkip = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      cleanup();
+    };
+    const onKeySkip = (e) => {
+      if (!isSkipKeyEvent(e)) return;
       e.preventDefault();
       e.stopPropagation();
       cleanup();
     };
 
-    window.addEventListener("pointerdown", onSkip, { capture: true, once: true });
-    window.addEventListener("keydown", onSkip, { capture: true, once: true });
+    window.addEventListener("pointerdown", onPointerSkip, { capture: true });
+    window.addEventListener("keydown", onKeySkip, { capture: true });
 
     anim = $t.animate([
       { opacity: 0, offset: 0 },
@@ -1803,9 +1839,13 @@ async function playStorySequence(lines, darkness = DEFEAT_DARKNESS, restoreBrigh
     $t.classList.toggle("dizzy-stun-text", !!options.dizzy);
   }
   $s.getAnimations().forEach(a => a.cancel());
-  $s.style.backgroundColor = "rgba(0,0,0,0)";
   $s.classList.add("show");
-  await storyBg(0, darkness, 500);
+  if (options.alreadyDark) {
+    $s.style.backgroundColor = `rgba(0,0,0,${darkness})`;
+  } else {
+    $s.style.backgroundColor = "rgba(0,0,0,0)";
+    await storyBg(0, darkness, 500);
+  }
   const lineMs = options.customDuration || STORY_BOSS_LINE_MS;
   for (const line of lines) {
     await storyTextAnim(line, lineMs);
@@ -1900,22 +1940,28 @@ async function playTrueNameCollapseAnim(trueNameStr = PHASE2_BOSS_TRUE_NAME) {
       if (finished) return;
       finished = true;
       timers.forEach(id => clearTimeout(id));
-      window.removeEventListener("pointerdown", onSkip, true);
-      window.removeEventListener("keydown", onSkip, true);
+      window.removeEventListener("pointerdown", onPointerSkip, true);
+      window.removeEventListener("keydown", onKeySkip, true);
       ashDots.forEach(d => d.remove());
       $t.style.opacity = "0";
       $t.innerHTML = "";
       resolve();
     };
 
-    const onSkip = (e) => {
+    const onPointerSkip = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      cleanup();
+    };
+    const onKeySkip = (e) => {
+      if (!isSkipKeyEvent(e)) return;
       e.preventDefault();
       e.stopPropagation();
       cleanup();
     };
 
-    window.addEventListener("pointerdown", onSkip, { capture: true, once: true });
-    window.addEventListener("keydown", onSkip, { capture: true, once: true });
+    window.addEventListener("pointerdown", onPointerSkip, { capture: true });
+    window.addEventListener("keydown", onKeySkip, { capture: true });
 
     // 階段 1（550ms）：字元出現裂痕並劇烈震顫
     timers.push(setTimeout(() => {
@@ -2287,6 +2333,9 @@ function newGame(selectedMode) {
     log("你踏入被文字魔王侵蝕的領域。每層共有 6 個回合，擊敗怪物穿戴文字裝備，邁向最深處的文字聖殿。");
   }
   const fInfo = getFloorInfo(floor);
+  if (window.AnimStage && typeof window.AnimStage.resetStage === "function") {
+    window.AnimStage.resetStage(floor, fInfo.name, 0);
+  }
   log(`── 進入第 ${floor} 層【${fInfo.name}】：${fInfo.desc}`, "big");
   presentRound();
 }
@@ -2511,9 +2560,7 @@ async function triggerAccessoryCardEvent(onDone) {
       <div class="skill-choice-header">【前勇者的遺物箱】請選擇 1 件飾品（或放棄）</div>
       <div class="skill-choice-sub">${escapeHtml(curInfo)}</div>
       <div class="skill-choice-cards">${cardsHtml}</div>
-      <div class="skill-choice-footer">
-        <button type="button" class="skill-skip-btn" id="btn-acc-skip">放棄（不裝備飾品）</button>
-      </div>
+      <button type="button" class="skill-choice-skip-btn" id="btn-acc-skip">放棄（不裝備飾品）</button>
     </div>`;
   $modal.classList.remove("hidden");
 
@@ -2570,9 +2617,7 @@ function offerSingleAccessory(relic, sourceLabel, onDone) {
       <div class="skill-choice-header">【意外發現前勇者遺物】${escapeHtml(sourceLabel)}</div>
       <div class="skill-choice-sub">${escapeHtml(curInfo)}</div>
       <div class="skill-choice-cards">${cardHtml}</div>
-      <div class="skill-choice-footer">
-        <button type="button" class="skill-skip-btn" id="btn-acc-single-skip">放棄（保留現有飾品）</button>
-      </div>
+      <button type="button" class="skill-choice-skip-btn" id="btn-acc-single-skip">放棄（保留現有飾品）</button>
     </div>`;
   $modal.classList.remove("hidden");
 
@@ -2838,7 +2883,7 @@ async function enterNextFloorPortal() {
   }
   log(`你踏入傳送門，成功抵達第 ${floor} 層【${fInfo.name}】！`, "big");
   const coinPortalNote = isHalfHeal ? "（【裂紋雙面硬幣】代價：回血量減半）" : "";
-  log(`跨層祝福發動：勇者最大生命 +${actualMaxGain}，並回復 ${portalHealTarget} 點生命${coinPortalNote}（目前生命 ${hero.hp} / ${hero.maxHp}）。`, "hit");
+  log(`跨層祝福發動：勇者最大生命 +${actualMaxGain}，並回復 ${healed} 點生命${coinPortalNote}（目前生命 ${hero.hp} / ${hero.maxHp}）。`, "hit");
   log(`── 進入第 ${floor} 層【${fInfo.name}】：${fInfo.desc}`, "big");
   presentRound();
   triggerHeroHealVisual(healed);
@@ -2939,16 +2984,16 @@ async function beginHeroTurn() {
     $status.classList.remove("status-dmg-reduce-active", "status-dmg-reduce-hit");
   }
 
-  // 若上一回合施放了【絕境突破】，於本回合開始時覺醒（不影響已存在的 hero.chargeBuffs）
+  // 若上一回合施放了【絕境突破】，於本回合開始時覺醒（不影響已存在的 hero.chargeBuffs，且不跳過後續眩暈判定）
+  let desperateRefreshedId = null;
   if (hero.pendingDesperateBreak) {
     hero.pendingDesperateBreak = false;
-    let refreshedSkillId = null;
     let refreshedName = "";
     (hero.skills || []).forEach(sk => {
       if (sk.id !== "desperate_break") {
         hero.skillCooldowns[sk.id] = 0;
         hero.justReadySkills[sk.id] = true;
-        refreshedSkillId = sk.id;
+        desperateRefreshedId = sk.id;
         refreshedName = sk.name;
       }
     });
@@ -2974,17 +3019,6 @@ async function beginHeroTurn() {
 
     const refreshMsg = refreshedName ? `，且【${refreshedName}】冷卻時間已完全重置` : "";
     log(`【絕境突破・覺醒】潛能徹底爆發！勇者物攻、物防、魔攻、魔防永久 +5（持續至本場戰鬥結束）${refreshMsg}！`, "hit");
-
-    showCombatButtons();
-    if (refreshedSkillId && $choices) {
-      const $refBtn = $choices.querySelector(`button[data-skill-id="${refreshedSkillId}"]`);
-      if ($refBtn) {
-        playParticlesBetween($fromTag, $refBtn, "#38d399", 2, 720).then(() => {
-          replayClass($refBtn, "skill-cd-ready");
-        });
-      }
-    }
-    return;
   }
 
   // 若身上帶有已蓄力的普攻強化 Buff（可為 1 個或多個疊加），提示將於下次普通攻擊觸發
@@ -3019,6 +3053,15 @@ async function beginHeroTurn() {
   }
 
   showCombatButtons();
+  if (desperateRefreshedId && $choices) {
+    const $fromTag = document.getElementById("hero-panel-tag") || $status;
+    const $refBtn = $choices.querySelector(`button[data-skill-id="${desperateRefreshedId}"]`);
+    if ($refBtn) {
+      playParticlesBetween($fromTag, $refBtn, "#38d399", 2, 720).then(() => {
+        replayClass($refBtn, "skill-cd-ready");
+      });
+    }
+  }
 }
 
 // 第一階段：若已裝備技能且本回合尚未施放技能，先顯示【技能一】、【技能二】、【不使用技能】
@@ -3121,12 +3164,17 @@ async function useCombatSkill(sk) {
   const effSkillCd = hasAccessory("broken_pocket_watch") ? Math.max(1, sk.cd - 1) : sk.cd;
   hero.skillCooldowns[sk.id] = effSkillCd; // 完整冷卻間隔回合制（若配戴【殘破懷錶】則冷卻上限 -1，最低 1）
 
-  // 【焦黑旅人斗篷】代價：每次施放任何技能時消耗 4 點生命（最低降至 1 血，不致死）
-  if (hasAccessory("charred_traveler_cloak")) {
+  // 【焦黑旅人斗篷】代價：僅施放可獲得 +25% 增傷之技能（直接攻擊／強化普攻／蓄力普攻）時額外消耗 4 點生命（最低降至 1 血，不致死；純防禦／回血／非增傷技不扣血）
+  const CLOAK_BOOSTED_SKILL_IDS = new Set([
+    "shield_slash", "desperate_strike",
+    "ink_flame", "flaw_insight", "word_leech", "word_shield_leech",
+    "full_focus", "condense_qi", "limit_overload", "bulwark_convert",
+  ]);
+  if (hasAccessory("charred_traveler_cloak") && CLOAK_BOOSTED_SKILL_IDS.has(sk.id)) {
     const cloakCost = Math.min(Math.max(0, hero.hp - 1), 4);
     if (cloakCost > 0) {
       hero.hp = Math.max(1, hero.hp - cloakCost);
-      log(`【焦黑旅人斗篷】代價發動：施放技能額外消耗 ${cloakCost} 點生命（目前生命 ${hero.hp} / ${hero.maxHp}）！`, "text-curse");
+      log(`【焦黑旅人斗篷】代價發動：施放增傷技能額外消耗 ${cloakCost} 點生命（目前生命 ${hero.hp} / ${hero.maxHp}）！`, "text-curse");
       renderStatus();
     }
   }
@@ -3138,7 +3186,7 @@ async function useCombatSkill(sk) {
   // ── A. 不跳過攻擊之技能（施放時播放前導特效，若非立即生效則同步飛出光點生成頂部 Buff 標籤） ──
   if (!sk.skipAttack) {
     if (sk.id === "ink_flame") {
-      log("勇者施放【墨焰燃蝕】！字元烈焰纏繞武器，本回合攻擊命中後將使敵方陷入 3 回合【燃燒】（每回合結束自動扣除目標當前剩餘生命的 1/5）！", "hit");
+      log("勇者施放【墨焰燃蝕】！字元烈焰纏繞武器，本回合攻擊命中且造成傷害後將使敵方陷入 3 回合【燃燒】（每回合結束自動扣除目標當前剩餘生命的 1/6，單跳上限 16 點）！", "hit");
       await Promise.all([
         playDialogueMicroGlow("glow-orange-micro", 680),
         playSkillActivateToBuffAnim($dialogueStage, "#ff4d4d", () => {
@@ -3156,14 +3204,25 @@ async function useCombatSkill(sk) {
         }),
       ]);
     } else if (sk.id === "word_leech") {
-      log("勇者施放【文字汲取】！本回合攻擊命中後，目標實際減少生命值的 35% 將轉化為勇者自身生命回復！", "hit");
+      log("勇者施放【文字汲取】！本回合攻擊命中後，本次攻擊實際造成總傷害（含護盾抵扣，不含溢出）的 50% 將轉化為勇者自身生命回復！", "hit");
       await Promise.all([
         playDialogueMicroGlow("glow-green-micro", 680),
         playSkillActivateToBuffAnim($dialogueStage, "#ff4d4d", () => {
-          hero.turnBuff.leechHpRatio = 0.35;
+          hero.turnBuff.leechHpRatio = 0.50;
           renderStatus();
         }),
       ]);
+    } else if (sk.id === "shield_rebuild") {
+      // 【護盾重構】：不跳過攻擊，對話框由下往上掃過黃色六角網格光效 ＋ 頂部護盾條閃黃光並浮現黃色「+X」
+      await playDialogueSweep("sweep-yellow-grid", 920);
+      const shdGain = 4 + Math.floor(highDef * 0.25);
+      addHeroSkillShield(shdGain, true);
+      logCombatReport(
+        true,
+        `勇者施放【護盾重構】［不跳過攻擊］ ➔ 立即生成 ${shdGain} 點黃色護盾！（目前護盾 ${hero.shield}）`,
+        `基礎 4 + 較高防 ${highDef} × 25% = +${shdGain} 護盾`
+      );
+      await sleep(360);
     } else if (sk.id === "shield_reflect") {
       log("勇者施放【護盾反震】！啟動防禦共鳴力場，本回合受擊時將以（護盾受傷 × 1 + 生命受傷 × 0.8）發動反擊！", "hit");
       await Promise.all([
@@ -3175,18 +3234,18 @@ async function useCombatSkill(sk) {
       ]);
     } else if (sk.id === "crystal_wall") {
       if ($dialogueStage) $dialogueStage.classList.add("crystal-wall-active");
-      addHeroSkillShield(5, true);
-      log(`勇者施放【晶化壁壘】！立即補充 5 點黃色護盾（目前護盾 ${hero.shield}）；本回合護盾受到的所有傷害降低 50%，且若護盾被擊碎，溢出傷害完全無效化！`, "hit");
+      addHeroSkillShield(3, true);
+      log(`勇者施放【晶化壁壘】！立即補充 3 點黃色護盾（目前護盾 ${hero.shield}）；本回合護盾受到的所有傷害降低 50%、破盾溢出傷害完全無效化，且具穿盾免疫（敵方穿盾攻擊不扣護盾且傷害完全無效化）！`, "hit");
       await playSkillActivateToBuffAnim($dialogueStage, "#ffd23f", () => {
         hero.turnBuff.crystalWall = true;
         renderStatus();
       });
     } else if (sk.id === "word_shield_leech") {
-      log("勇者施放【文字汲盾】！本回合攻擊命中後，目標實際減少生命值的 35% 將轉化為勇者自身黃色護盾值！", "hit");
+      log("勇者施放【文字汲盾】！本回合攻擊命中後，本次攻擊實際造成總傷害（含護盾抵扣，不含溢出）的 40% 將轉化為勇者自身黃色護盾值！", "hit");
       await Promise.all([
         playDialogueMicroGlow("glow-yellow-micro", 680),
         playSkillActivateToBuffAnim($dialogueStage, "#ffd23f", () => {
-          hero.turnBuff.leechShieldRatio = 0.35;
+          hero.turnBuff.leechShieldRatio = 0.40;
           renderStatus();
         }),
       ]);
@@ -3213,7 +3272,7 @@ async function useCombatSkill(sk) {
   // ── B. 跳過攻擊之技能（直接結算效果，跳過本回合擲骰／抽牌與普攻階段；蓄力 Buff 附加於下次普攻並支援多層疊加） ──
   if (sk.id === "shield_slash") {
     // 【破盾斬】：敵人面板畫出 X 形交叉紅色刀光，不震動螢幕
-    const rawBaseDmg = Math.floor(highAtk * 1.4);
+    const rawBaseDmg = Math.floor(highAtk * 0.9);
     const hasCloakBoost = hasAccessory("charred_traveler_cloak");
     const baseDmg = hasCloakBoost ? Math.floor(rawBaseDmg * 1.25) : rawBaseDmg;
     const enemyShieldBefore = enemy.shield;
@@ -3222,6 +3281,7 @@ async function useCombatSkill(sk) {
     const baseUsed = Math.ceil(shdBroken / 2);
     const hpDmg = Math.max(0, baseDmg - baseUsed);
 
+    if (window.AnimStage) window.AnimStage.playHeroSlash(true);
     const slashP = enemyPanelSlashAnim("slash-x-red");
     await sleep(110);
     enemy.shield -= shdBroken;
@@ -3246,8 +3306,9 @@ async function useCombatSkill(sk) {
     if (hpDmg > 0) parts.push(`生命 −${hpDmg}`);
     const lockSuffix = lockedByBarrier ? `；亂碼障壁鎖血 ${lockHp}，溢出傷害被吸收` : "";
     const cloakTag = hasCloakBoost ? "｜焦黑旅人斗篷+25%" : "";
+    const cloakFormula = hasCloakBoost ? " × 1.25" : "";
     const mainLine = `勇者施放【破盾斬】［必中｜雙倍破盾${cloakTag}］ ➔ 造成 ${shdBroken + hpDmg} 點破障重擊！（${parts.join("，") || "0 傷害"}${lockSuffix}）`;
-    const formulaLine = `基礎值 ${baseDmg}（較高攻 ${highAtk} × 1.4）➔ 破盾消耗 ${baseUsed}（雙倍擊碎 ${shdBroken} 盾），剩餘 ${hpDmg} 直扣生命`;
+    const formulaLine = `基礎值 ${baseDmg}（較高攻 ${highAtk} × 0.9${cloakFormula}）➔ 破盾消耗 ${baseUsed}（雙倍擊碎 ${shdBroken} 盾），剩餘 ${hpDmg} 直扣生命`;
     logCombatReport(true, mainLine, formulaLine);
     if (hero.chargeBuffs && hero.chargeBuffs.length > 0) {
       log("（※蓄力強化狀態依然保留，將於下次普攻觸發）", "charge-keep-hint");
@@ -3261,15 +3322,16 @@ async function useCombatSkill(sk) {
 
   if (sk.id === "desperate_strike") {
     // 【捨身決絕】（直接攻擊技能統一規範）：勇者對話框先閃暗紅光 ➔ 敵人面板畫出 2 倍粗白芯紅邊 X 形交叉刀光，不震動螢幕
-    const calcCost = Math.max(1, Math.floor(hero.hp * 0.20));
+    const calcCost = Math.max(1, Math.floor(hero.maxHp * 0.15));
     const actualCost = Math.min(Math.max(0, hero.hp - 1), calcCost);
     hero.hp = Math.max(1, hero.hp - actualCost);
     renderStatus();
     await playDialogueMicroGlow("glow-dark-red", 720);
 
-    const rawTrueDmg = Math.floor(calcCost * 2.5 + highAtk * 0.6);
+    const rawTrueDmg = Math.floor(actualCost * 3.2 + highAtk * 1.0);
     const hasCloakBoost = hasAccessory("charred_traveler_cloak");
     const trueDmg = hasCloakBoost ? Math.floor(rawTrueDmg * 1.25) : rawTrueDmg;
+    if (window.AnimStage) window.AnimStage.playHeroSlash(true);
     const slashP = enemyPanelSlashAnim("slash-x-red");
     await sleep(110);
     const lockHp = (typeof PHASE2_BOSS_HALF_HP_LOCK !== "undefined") ? PHASE2_BOSS_HALF_HP_LOCK : 67;
@@ -3283,8 +3345,11 @@ async function useCombatSkill(sk) {
     renderStatus();
     const lockSuffix = lockedByBarrier ? `，亂碼障壁鎖血 ${lockHp}` : "";
     const cloakTag = hasCloakBoost ? "｜焦黑旅人斗篷+25%" : "";
+    const baseTrueExpr = `消耗生命 ${actualCost} × 3.2 + 較高攻 ${highAtk} × 100%`;
     const mainLine = `勇者施放【捨身決絕】［消耗 ${actualCost} 點生命｜真實傷害${cloakTag}］ ➔ 造成 ${trueDmg} 點真實傷害！（生命 −${trueDmg}${lockSuffix}）`;
-    const formulaLine = `消耗生命 ${calcCost} × 2.5 + 較高攻 ${highAtk} × 60% = ${trueDmg} 無視防盾真實傷害`;
+    const formulaLine = hasCloakBoost
+      ? `（${baseTrueExpr}）× 1.25 = ${trueDmg} 無視防盾真實傷害`
+      : `${baseTrueExpr} = ${trueDmg} 無視防盾真實傷害`;
     logCombatReport(true, mainLine, formulaLine);
     if (hero.chargeBuffs && hero.chargeBuffs.length > 0) {
       log("（※蓄力強化狀態依然保留，將於下次普攻觸發）", "charge-keep-hint");
@@ -3293,24 +3358,6 @@ async function useCombatSkill(sk) {
     await Promise.all([slashP, hitP]);
     await sleep(320);
     await finishHeroTurnAndEnemyAct(true);
-    return;
-  }
-
-  if (sk.id === "shield_rebuild") {
-    // 【護盾重構】：對話框由下往上掃過黃色六角網格光效 ＋ 頂部護盾條閃黃光並浮現黃色「+X」
-    const shdGain = 6 + Math.floor(highDef * 0.35);
-    await playDialogueSweep("sweep-yellow-grid", 920);
-    addHeroSkillShield(shdGain, true);
-    logCombatReport(
-      true,
-      `勇者施放【護盾重構】［跳過攻擊］ ➔ 立即生成 ${shdGain} 點黃色護盾！（目前護盾 ${hero.shield}）`,
-      `基礎 6 + 較高防 ${highDef} × 35% = +${shdGain} 護盾`
-    );
-    if (hero.chargeBuffs && hero.chargeBuffs.length > 0) {
-      log("（※蓄力強化狀態依然保留，將於下次普攻觸發）", "charge-keep-hint");
-    }
-    await sleep(360);
-    await finishHeroTurnAndEnemyAct(false);
     return;
   }
 
@@ -3560,8 +3607,8 @@ async function startBattle(template) {
     log("【染血誓約指環】代價發動：本場戰鬥開局裝備基礎護盾歸零（技能黃盾不受影響）！", "text-curse");
   }
   if (hasAccessory("heavy_iron_cross")) {
-    addHeroSkillShield(6, true);
-    log(`【沉重鐵十字架】發動：開局額外獲得 +6 點黃色護盾（目前護盾 ${hero.shield}）！`, "hit");
+    addHeroSkillShield(5, true);
+    log(`【沉重鐵十字架】發動：開局額外獲得 +5 點黃色護盾（目前護盾 ${hero.shield}）！`, "hit");
   }
   if (hasAccessory("heart_warm_pendant")) {
     const heartCost = Math.min(Math.max(0, hero.hp - 1), 5);
@@ -3638,20 +3685,33 @@ function dealDamage(attackerName, atkType, atk, def, target, dice, cardInfo, opt
 
     let toShield = 0;
     let toHp = 0;
+    let crystalReduced = false;
+    let crystalOverflowBlocked = false;
+    let crystalNullifiedPierce = false;
     if (targetCrystalWall && target.shield > 0) {
-      const crystalDmg = Math.floor(dmg * 0.5);
-      if (crystalDmg >= target.shield) {
-        toShield = target.shield;
-        target.shield = 0;
-        toHp = 0; // 晶化壁壘：破盾溢出傷害完全無效化
-        extraTags.push("晶化壁壘：護盾減傷50%＋溢傷無效化");
+      if (ignoreShield) {
+        crystalNullifiedPierce = true;
+        toShield = 0;
+        toHp = 0; // 晶化壁壘（2-甲）：敵方穿盾雖未攻擊護盾，仍將貫穿傷害完全無效化
+        dmg = 0;
+        extraTags.push("晶化壁壘：無視穿盾傷害");
       } else {
-        toShield = crystalDmg;
-        target.shield -= toShield;
-        toHp = 0;
-        extraTags.push("晶化壁壘：護盾減傷50%");
+        crystalReduced = true;
+        const crystalDmg = Math.floor(dmg * 0.5);
+        if (crystalDmg >= target.shield) {
+          toShield = target.shield;
+          target.shield = 0;
+          toHp = 0; // 晶化壁壘：破盾溢出傷害完全無效化
+          crystalOverflowBlocked = crystalDmg > toShield;
+          extraTags.push("晶化壁壘：護盾減傷50%＋溢傷無效化");
+        } else {
+          toShield = crystalDmg;
+          target.shield -= toShield;
+          toHp = 0;
+          extraTags.push("晶化壁壘：護盾減傷50%");
+        }
+        dmg = toShield;
       }
-      dmg = toShield;
     } else if (ignoreShield) {
       toShield = 0;
       toHp = dmg;
@@ -3689,6 +3749,8 @@ function dealDamage(attackerName, atkType, atk, def, target, dice, cardInfo, opt
     let formulaLine = `${atk} + ${rollExpr} − ${defExpr}`;
     if (finalDmgMult !== 1) formulaLine = `（${formulaLine}）× ${finalDmgMult}`;
     if (targetDmgReduceRatio > 0) formulaLine = `（${formulaLine}）× ${Math.round((1 - targetDmgReduceRatio) * 100)}%`;
+    if (crystalNullifiedPierce) formulaLine = `（${formulaLine}）［晶化壁壘：無視穿盾傷害］`;
+    else if (crystalReduced) formulaLine = `（${formulaLine}）× 50%${crystalOverflowBlocked ? "［溢傷無效化］" : ""}`;
     formulaLine += ` = ${dmg} 傷害`;
     return { mainLine, formulaLine, dmg, toShield, toHp };
   }
@@ -3700,7 +3762,7 @@ function dealDamage(attackerName, atkType, atk, def, target, dice, cardInfo, opt
   const effAtk = atk + suitBonus;
 
   const isAce = (cardInfo.rank === "A") || !!cardInfo.forceAcePierce;
-  const isKing = (dice === POKER_KING_PIERCE_VAL);
+  const isKing = (cardInfo.rank === "K");
   const ignoreShield = (isAce || isKing || !!options.forceIgnoreShield);
   const effDef = isAce ? Math.floor(baseDefAfterSkill * POKER_ACE_DEF_MULT) : baseDefAfterSkill;
 
@@ -3714,20 +3776,33 @@ function dealDamage(attackerName, atkType, atk, def, target, dice, cardInfo, opt
 
   let toShield = 0;
   let toHp = 0;
+  let crystalReduced = false;
+  let crystalOverflowBlocked = false;
+  let crystalNullifiedPierce = false;
   if (targetCrystalWall && target.shield > 0) {
-    const crystalDmg = Math.floor(dmg * 0.5);
-    if (crystalDmg >= target.shield) {
-      toShield = target.shield;
-      target.shield = 0;
-      toHp = 0; // 晶化壁壘：破盾溢出傷害完全無效化
-      extraTags.push("晶化壁壘：護盾減傷50%＋溢傷無效化");
+    if (ignoreShield) {
+      crystalNullifiedPierce = true;
+      toShield = 0;
+      toHp = 0; // 晶化壁壘（2-甲）：敵方穿盾雖未攻擊護盾，仍將貫穿傷害完全無效化
+      dmg = 0;
+      extraTags.push("晶化壁壘：無視穿盾傷害");
     } else {
-      toShield = crystalDmg;
-      target.shield -= toShield;
-      toHp = 0;
-      extraTags.push("晶化壁壘：護盾減傷50%");
+      crystalReduced = true;
+      const crystalDmg = Math.floor(dmg * 0.5);
+      if (crystalDmg >= target.shield) {
+        toShield = target.shield;
+        target.shield = 0;
+        toHp = 0; // 晶化壁壘：破盾溢出傷害完全無效化
+        crystalOverflowBlocked = crystalDmg > toShield;
+        extraTags.push("晶化壁壘：護盾減傷50%＋溢傷無效化");
+      } else {
+        toShield = crystalDmg;
+        target.shield -= toShield;
+        toHp = 0;
+        extraTags.push("晶化壁壘：護盾減傷50%");
+      }
+      dmg = toShield;
     }
-    dmg = toShield;
   } else if (ignoreShield) {
     toShield = 0;
     toHp = dmg;
@@ -3776,6 +3851,8 @@ function dealDamage(attackerName, atkType, atk, def, target, dice, cardInfo, opt
   let formulaLine = `${atkExpr} + ${rollExpr} − ${defExpr}`;
   if (finalDmgMult !== 1) formulaLine = `（${formulaLine}）× ${finalDmgMult}`;
   if (targetDmgReduceRatio > 0) formulaLine = `（${formulaLine}）× ${Math.round((1 - targetDmgReduceRatio) * 100)}%`;
+  if (crystalNullifiedPierce) formulaLine = `（${formulaLine}）［晶化壁壘：無視穿盾傷害］`;
+  else if (crystalReduced) formulaLine = `（${formulaLine}）× 50%${crystalOverflowBlocked ? "［溢傷無效化］" : ""}`;
   formulaLine += ` = ${dmg} 傷害`;
   return { mainLine, formulaLine, dmg, toShield, toHp };
 }
@@ -3860,7 +3937,9 @@ async function heroAttack(atkType) {
   // 註：僅【凝神聚氣】（forceMaxRoll = true）時骰子或撲克外框閃綠光，【全神蓄勢】不閃外框綠光
   if (gameMode === "poker") {
     if (forceMaxRoll) {
-      const forcedSuit = isMag ? POKER_SUITS[1] : POKER_SUITS[0]; // ♥紅心 or ♠黑桃
+      const forcedSuit = isMag
+        ? (hasAccessory("diamond_arcane_prism") ? POKER_SUITS[2] : POKER_SUITS[1]) // 戴方塊奧術稜鏡 ➔ ♦方塊 K，否則 ♥紅心 K
+        : (hasAccessory("club_ward_amulet") ? POKER_SUITS[3] : POKER_SUITS[0]);    // 戴梅花守護護符 ➔ ♣梅花 K，否則 ♠黑桃 K
       drawnCard = {
         suit: forcedSuit,
         rank: "K",
@@ -3889,14 +3968,14 @@ async function heroAttack(atkType) {
   let heartRelicHeal = 0;
   let clubRelicTriggered = false;
 
-  // 1. 裂紋雙面硬幣：低點數保底（骰子 0–8 ➔ 10 且免 0 失手；撲克 2–5 ➔ 7，不影響 A=1 穿刺）
+  // 1. 裂紋雙面硬幣：低點數保底（骰子 0–8 ➔ 10 且免 0 失手；撲克 2–6 ➔ 8，不影響 A=1 穿刺）
   if (hasAccessory("cracked_coin") && !forceMaxRoll) {
     if (gameMode === "dice" && dice >= 0 && dice <= 8) {
       dice = 10;
       extraTags.push("裂紋雙面硬幣：點數保底→10");
-    } else if (gameMode === "poker" && dice >= 2 && dice <= 5) {
-      dice = 7;
-      extraTags.push("裂紋雙面硬幣：點數保底→7");
+    } else if (gameMode === "poker" && dice >= 2 && dice <= 6) {
+      dice = 8;
+      extraTags.push("裂紋雙面硬幣：點數保底→8");
     }
   }
 
@@ -3931,8 +4010,8 @@ async function heroAttack(atkType) {
       extraTags.push(isMag ? "紅心溫熱吊墜：回血6＋魔攻+3" : "紅心溫熱吊墜：回血6");
     } else if (hasAccessory("diamond_arcane_prism") && skey === "D") {
       forceIgnoreShield = true;
-      if (isMag) atkVal += 4;
-      extraTags.push(isMag ? "方塊奧術稜鏡：無視護盾＋魔攻+4" : "方塊奧術稜鏡：無視護盾");
+      atkVal += (isMag ? 6 : 3);
+      extraTags.push(isMag ? "方塊奧術稜鏡：無視護盾＋魔攻+6" : "方塊奧術稜鏡：無視護盾＋物攻+3");
     } else if (hasAccessory("club_ward_amulet") && skey === "C") {
       clubRelicTriggered = true;
       extraTags.push("梅花守護護符：+5黃盾＋冷卻−1");
@@ -3954,8 +4033,9 @@ async function heroAttack(atkType) {
     heroTarget.hp = lockHp;
     report.mainLine += `（亂碼障壁鎖血 ${lockHp}，溢出傷害被吸收！）`;
   }
-  // 嚴格計算敵人「實際減少的生命值（不含溢出傷害 Overkill）」，供【文字汲取】與【文字汲盾】使用
+  // 嚴格計算敵人「實際減少的生命值（不含溢出）」與「本次普攻實際造成的總傷害（含護盾抵扣，不含溢出）」，供【墨焰燃蝕】、【文字汲取】、【文字汲盾】與【染血誓約指環】使用
   const actualEnemyHpLost = Math.max(0, enemyHpBefore - Math.max(0, heroTarget.hp));
+  const actualEnemyTotalDmg = report.toShield + actualEnemyHpLost;
   const enemyLostHp = actualEnemyHpLost > 0;
   let enemyShieldState = "none";
   if (enemyShieldBefore > 0 && heroTarget.shield === 0 && report.toShield > 0) {
@@ -3986,14 +4066,14 @@ async function heroAttack(atkType) {
     slashExtraClasses.push("slash-overload-25x");
   }
 
-  if (window.AnimStage) window.AnimStage.playHeroSlash();
+  const attackHit = !(gameMode === "dice" && dice === 0);
+  if (window.AnimStage) window.AnimStage.playHeroSlash(attackHit);
   const slashP = enemyPanelSlashAnim(slashVariant, slashExtraClasses);
   await sleep(slashVariant === "slash-hit" ? 85 : 115);
   enemy.shield = heroTarget.shield;
   enemy.hp = heroTarget.hp;
 
   // 命中結算時消耗的 Buff（所有蓄力普攻 Buff ＋ 破綻洞悉，以及若失手未命中時的普攻附加 Buff）化為對應顏色光點飛走
-  const attackHit = !(gameMode === "dice" && dice === 0);
   const flySpecsOnHit = [];
   if (activeCharges.length > 0) {
     flySpecsOnHit.push({ keyPrefix: "charge_", color: "#38d399" });
@@ -4032,13 +4112,13 @@ async function heroAttack(atkType) {
   await sleep(260);
 
   // gemini_v1：普攻命中後結算前勇者飾品效果（染血誓約指環、紅心溫熱吊墜、梅花守護護符）
-  if (attackHit && report.dmg > 0 && hasAccessory("blood_oath_ring")) {
-    const ringHeal = Math.max(1, Math.ceil(report.dmg * 0.25));
+  if (attackHit && actualEnemyTotalDmg > 0 && hasAccessory("blood_oath_ring")) {
+    const ringHeal = Math.max(1, Math.ceil(actualEnemyTotalDmg * 0.15));
     const beforeHp = hero.hp;
     hero.hp = Math.min(hero.maxHp, hero.hp + ringHeal);
     const actualHeal = hero.hp - beforeHp;
     if (actualHeal > 0) {
-      log(`【染血誓約指環】發動：吸取造成傷害的 25%，回復 ${actualHeal} 點生命（目前生命 ${hero.hp} / ${hero.maxHp}）！`, "hit");
+      log(`【染血誓約指環】發動：吸取實際造成傷害（${actualEnemyTotalDmg} 點）的 15%，回復 ${actualHeal} 點生命（目前生命 ${hero.hp} / ${hero.maxHp}）！`, "hit");
       triggerHeroHealVisual(actualHeal);
     }
     renderStatus();
@@ -4060,6 +4140,9 @@ async function heroAttack(atkType) {
       hero.skills.forEach(sk => {
         if ((hero.skillCooldowns[sk.id] || 0) > 0) {
           hero.skillCooldowns[sk.id] = Math.max(0, hero.skillCooldowns[sk.id] - 1);
+          if (hero.skillCooldowns[sk.id] === 0) {
+            hero.justReadySkills[sk.id] = true;
+          }
           cdReducedCount++;
         }
       });
@@ -4074,13 +4157,16 @@ async function heroAttack(atkType) {
     if (hero.turnBuff.applyBurn) {
       const burnFlyP = playSpecificBuffsFlyAwayAnim([{ keyPrefix: "turn_ink_flame", color: "#ff4d4d" }]);
       delete hero.turnBuff.applyBurn;
-      if (enemy.hp > 0) {
+      if (enemy.hp > 0 && actualEnemyTotalDmg > 0) {
         enemy.burnTurns = 3;
-        const nextTickVal = Math.max(1, Math.floor(enemy.hp / 5));
-        log(`【墨焰燃蝕】${enemy.name}被字元烈焰引燃，陷入【燃燒】狀態（每回合結束扣除 1/5 當前剩餘生命［預計扣除 ${nextTickVal} 點］，持續 3 回合）！`, "hit");
+        const nextTickVal = Math.min(16, Math.max(1, Math.floor(enemy.hp / 6)));
+        log(`【墨焰燃蝕】${enemy.name}被字元烈焰引燃，陷入【燃燒】狀態（每回合結束扣除 1/6 當前剩餘生命，單跳上限 16 點［預計扣除 ${nextTickVal} 點］，持續 3 回合）！`, "hit");
         renderStatus();
         await Promise.all([burnFlyP, playEnemyFlameHitFx(1280)]);
       } else {
+        if (enemy.hp > 0 && actualEnemyTotalDmg <= 0) {
+          log(`【墨焰燃蝕】因本次攻擊未造成傷害，未能引燃${enemy.name}！`, "dim");
+        }
         renderStatus();
         await burnFlyP;
       }
@@ -4090,15 +4176,15 @@ async function heroAttack(atkType) {
       const leechFlyP = playSpecificBuffsFlyAwayAnim([{ keyPrefix: "turn_word_leech", color: "#ff4d4d" }]);
       delete hero.turnBuff.leechHpRatio;
       renderStatus();
-      if (actualEnemyHpLost > 0) {
-        const healAmt = Math.floor(actualEnemyHpLost * leechRatio);
+      if (actualEnemyTotalDmg > 0) {
+        const healAmt = Math.floor(actualEnemyTotalDmg * leechRatio);
         if (healAmt > 0) {
           const $hpTrack = document.getElementById("hero-hp-track") || $status;
           await Promise.all([leechFlyP, playParticlesBetween($enemyPanel, $hpTrack, "#38d399", 7, 840)]);
           const beforeHp = hero.hp;
           hero.hp = Math.min(hero.maxHp, hero.hp + healAmt);
           const actualHealed = hero.hp - beforeHp;
-          log(`【文字汲取】勇者將敵方實際減少的 ${actualEnemyHpLost} 點生命轉化為生機，回復 ${actualHealed} 點生命（目前生命 ${hero.hp} / ${hero.maxHp}）！`, "hit");
+          log(`【文字汲取】勇者將本次攻擊實際造成的 ${actualEnemyTotalDmg} 點總傷害轉化為生機（50%），回復 ${actualHealed} 點生命（目前生命 ${hero.hp} / ${hero.maxHp}）！`, "hit");
           triggerHeroHealVisual(actualHealed);
         } else {
           await leechFlyP;
@@ -4112,13 +4198,13 @@ async function heroAttack(atkType) {
       const shdFlyP = playSpecificBuffsFlyAwayAnim([{ keyPrefix: "turn_word_shield_leech", color: "#ffd23f" }]);
       delete hero.turnBuff.leechShieldRatio;
       renderStatus();
-      if (actualEnemyHpLost > 0) {
-        const shdAmt = Math.floor(actualEnemyHpLost * shdRatio);
+      if (actualEnemyTotalDmg > 0) {
+        const shdAmt = Math.floor(actualEnemyTotalDmg * shdRatio);
         if (shdAmt > 0) {
           const $shTrack = document.getElementById("hero-sh-track") || $status;
           await Promise.all([shdFlyP, playParticlesBetween($enemyPanel, $shTrack, "#ffd23f", 7, 840)]);
           addHeroSkillShield(shdAmt, true);
-          log(`【文字汲盾】勇者將敵方實際減少的 ${actualEnemyHpLost} 點生命轉化為屏障，獲得 ${shdAmt} 點黃色護盾（目前護盾 ${hero.shield}）！`, "hit");
+          log(`【文字汲盾】勇者將本次攻擊實際造成的 ${actualEnemyTotalDmg} 點總傷害轉化為屏障（40%），獲得 ${shdAmt} 點黃色護盾（目前護盾 ${hero.shield}）！`, "hit");
         } else {
           await shdFlyP;
         }
@@ -4128,10 +4214,10 @@ async function heroAttack(atkType) {
     }
   }
 
-  await finishHeroTurnAndEnemyAct(true);
+  await finishHeroTurnAndEnemyAct(attackHit);
 }
 
-// 勇者完成本回合行動（普攻或跳過攻擊技能）後的統一結算流程：燃燒扣血（1/5 當前剩餘生命）➔ 階段判定 ➔ 技能 CD 遞減 ➔ 敵方行動
+// 勇者完成本回合行動（普攻或跳過攻擊技能）後的統一結算流程：燃燒扣血（1/6 當前剩餘生命，單跳上限 16 點）➔ 階段判定 ➔ 技能 CD 遞減 ➔ 敵方行動
 async function finishHeroTurnAndEnemyAct(didAttackAction) {
   if (!enemy) return;
 
@@ -4147,18 +4233,23 @@ async function finishHeroTurnAndEnemyAct(didAttackAction) {
 
   if (enemy.hp <= 0) { await winBattle(); return; }
 
-  // 結算敵方身上的【燃燒】持續傷害（第十二版 v12：每回合結束自動扣除目標當前剩餘生命值的 1/5 真實傷害；二階段未露真名前受 67 點鎖血保護）
+  // 結算敵方身上的【燃燒】持續傷害（每回合結束自動扣除目標當前剩餘生命值的 1/6 真實傷害，單跳上限 16 點；二階段未露真名前受 67 點鎖血保護）
   if (enemy.burnTurns && enemy.burnTurns > 0 && enemy.hp > 0) {
-    const burnDmg = Math.max(1, Math.floor(enemy.hp / 5));
+    const burnBeforeHp = enemy.hp;
+    const burnDmg = Math.min(16, Math.max(1, Math.floor(enemy.hp / 6)));
     const lockHp = (typeof PHASE2_BOSS_HALF_HP_LOCK !== "undefined") ? PHASE2_BOSS_HALF_HP_LOCK : 67;
+    let burnLockedByBarrier = false;
     if (enemy.isPhase2Boss && !enemy.halfHpTriggered && (enemy.hp - burnDmg) < lockHp) {
       enemy.hp = lockHp;
+      burnLockedByBarrier = true;
     } else {
       enemy.hp = Math.max(0, enemy.hp - burnDmg);
     }
+    const actualBurnDmg = Math.max(0, burnBeforeHp - enemy.hp);
     enemy.burnTurns--;
     renderStatus();
-    log(`【燃燒】字元烈焰持續灼燒${enemy.name}（扣除 1/5 當前生命），造成 ${burnDmg} 點真實傷害（剩餘持續 ${enemy.burnTurns} 回合）！`, "hit");
+    const burnLockNote = burnLockedByBarrier ? `；亂碼障壁鎖血 ${lockHp}，溢出傷害被吸收` : "";
+    log(`【燃燒】字元烈焰持續灼燒${enemy.name}（扣除 1/6 當前生命，單跳上限 16 點），造成 ${actualBurnDmg} 點真實傷害（剩餘持續 ${enemy.burnTurns} 回合${burnLockNote}）！`, "hit");
     await Promise.all([playEnemyFlameHitFx(1280), enemyHitAnim(true, "none")]);
     await sleep(220);
     if (enemy.hp <= 0) { await winBattle(); return; }
@@ -4167,7 +4258,6 @@ async function finishHeroTurnAndEnemyAct(didAttackAction) {
   // 一階段魔王半血掙扎加劇（首次進入半血時保底於緊接之敵方回合觸發意識掙扎演出，並將後續每回合機率提升至 30%）
   if (enemy.isBoss && !enemy.halfHpTriggered && enemy.hp <= enemy.maxHp * BOSS_STRUGGLE_HP_RATIO) {
     enemy.halfHpTriggered = true;
-      if (window.AnimStage) window.AnimStage.triggerBoss2Awaken();
     enemy.forceNextStruggle = true;
   }
 
@@ -4178,6 +4268,7 @@ async function finishHeroTurnAndEnemyAct(didAttackAction) {
     enemy.firstAttackDone = true;
     await playGarbledCoverDropAnim();
     triggerRageCrimsonFlash();
+    if (window.AnimStage) window.AnimStage.triggerBoss2Awaken();
     enemy.name = enemy.trueName || PHASE2_BOSS_TRUE_NAME;
     enemy.typeLabel = "真魔王";
     enemy.inRage = true;
@@ -4334,7 +4425,8 @@ async function enemyAttack() {
     extraEnemyTags.push(`全神蓄勢：減傷${Math.round(targetDmgReduceRatio * 100)}%`);
   }
 
-  if (window.AnimStage) window.AnimStage.playEnemyAttack();
+  const enemyDidHit = !(gameMode === "dice" && dice === 0);
+  if (window.AnimStage) window.AnimStage.playEnemyAttack(enemyDidHit);
   const report = dealDamage(enemy.name, atkType, atkVal, defVal, target, dice, drawnCard, {
     targetDmgReduceRatio,
     targetCrystalWall,
@@ -4396,7 +4488,7 @@ async function enemyAttack() {
   hero.shield = target.shield;
   hero.hp = target.hp;
 
-  // 二階段前半血【亂碼侵蝕】吸血機制：若本次攻擊對勇者造成實際生命傷害且勇者尚未倒下，吸取 2 點生命
+  // 二階段前半血【亂碼侵蝕】吸血機制（目前依 config.js 的 PHASE2_BOSS_LIFESTEAL 參數控制，預設為 0 停用）
   if (enemy && enemy.isPhase2Boss && !enemy.inRage && report.toHp > 0 && hero.hp > 0) {
     const beforeEnemyHp = enemy.hp;
     enemy.hp = Math.min(enemy.maxHp, enemy.hp + PHASE2_BOSS_LIFESTEAL);
@@ -4411,8 +4503,8 @@ async function enemyAttack() {
   const heroLostHp = hero.hp < hpBefore;
   let heroShieldState = "none";
   if (targetCrystalWall) {
-    // 【晶化壁壘】：敵人攻擊打中勇者時播放黃色護盾網格光效
-    heroShieldState = "block-yellow";
+    // 【晶化壁壘】：護盾擊碎時播放黃盾碎裂特效，未碎則播放黃色護盾網格光效
+    heroShieldState = (heroShieldBefore > 0 && hero.shield === 0 && report.toShield > 0) ? "shatter-yellow" : "block-yellow";
   } else if (heroShieldBefore > 0 && hero.shield === 0 && report.toShield > 0) {
     heroShieldState = (yellowUsed > 0) ? "shatter-yellow" : "shatter";
   } else if (yellowShieldBefore > 0 && hero.skillShield === 0 && yellowUsed > 0 && !heroLostHp) {
@@ -4448,8 +4540,10 @@ async function enemyAttack() {
       playReflectWaveAnim(async () => {
         enemy.shield -= eShdHit;
         const lockHp = (typeof PHASE2_BOSS_HALF_HP_LOCK !== "undefined") ? PHASE2_BOSS_HALF_HP_LOCK : 67;
+        let reflectLockedByBarrier = false;
         if (enemy.isPhase2Boss && !enemy.halfHpTriggered && (enemy.hp - eHpHit) < lockHp) {
           enemy.hp = lockHp;
+          reflectLockedByBarrier = true;
         } else {
           enemy.hp -= eHpHit;
         }
@@ -4458,9 +4552,10 @@ async function enemyAttack() {
         const parts = [];
         if (eShdHit > 0) parts.push(`護盾 −${eShdHit}`);
         if (eHpHit > 0) parts.push(`生命 −${eHpHit}`);
+        const reflectLockSuffix = reflectLockedByBarrier ? `；亂碼障壁鎖血 ${lockHp}，溢出傷害被吸收` : "";
         logCombatReport(
           true,
-          `勇者觸發【護盾反震】 ➔ 反擊造成 ${reflectDmg} 點傷害！（${parts.join("，")}）`,
+          `勇者觸發【護盾反震】 ➔ 反擊造成 ${reflectDmg} 點傷害！（${parts.join("，")}${reflectLockSuffix}）`,
           `護盾受傷 ${report.toShield} × 1 + 生命受傷 ${report.toHp} × 0.8 = ${reflectDmg} 反擊傷害`
         );
         let eShdState = "none";
@@ -4487,6 +4582,7 @@ async function enemyAttack() {
       enemy.firstAttackDone = true;
       await playGarbledCoverDropAnim();
       triggerRageCrimsonFlash();
+      if (window.AnimStage) window.AnimStage.triggerBoss2Awaken();
       enemy.name = enemy.trueName || PHASE2_BOSS_TRUE_NAME;
       enemy.typeLabel = "真魔王";
       enemy.inRage = true;
@@ -4596,7 +4692,7 @@ async function winBattle() {
       log(line, "big");
     }
     await playTrueNameCollapseAnim(PHASE2_BOSS_TRUE_NAME);
-    await playStorySequence(victoryLines);
+    await playStorySequence(victoryLines, DEFEAT_DARKNESS, true, { alreadyDark: true });
     if (window.AnimStage) window.AnimStage.playHeroVictory();
     log(`【勝利結局：血肉重鑄】你成功擊潰真魔王「${PHASE2_BOSS_TRUE_NAME}」，奪回血肉之身並拯救了村落！`, "big");
     setChoices([
@@ -4811,7 +4907,7 @@ function renderCompendium(filterCat = "all") {
   }
 
   const catMeta = [
-    { key: "attack", title: "⚔️ 【攻擊類技能】（共 5 種｜紅色邊框：專注破盾、燃血真傷、1/5當前生命燃燒、破防與吸血）" },
+    { key: "attack", title: "⚔️ 【攻擊類技能】（共 5 種｜紅色邊框：專注破盾、燃血真傷、1/6當前生命燃燒、破防與吸血）" },
     { key: "defense", title: "🛡️ 【防禦類技能】（共 5 種｜黃色邊框：專注生成黃色技能護盾、反震波紋、晶化減傷保護與雙回）" },
     { key: "charge", title: "⚡ 【蓄力類技能】（共 5 種｜綠色邊框：當回合聚氣成點化為常駐 Buff，下次普攻或下回合爆發）" },
   ];

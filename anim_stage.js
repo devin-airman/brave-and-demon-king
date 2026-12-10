@@ -14,12 +14,13 @@
   let ready = false;
 
   // 載入精靈圖片
-  const IMG = { bg: null, hero: { erosion: [], walk: [], atk: [] }, boss1: { idle: [], atk: [], stab: [] }, monsters: {} };
+  const IMG = { bg: null, bgSanctuary: null, hero: { erosion: [], walk: [], atk: [] }, boss1: { idle: [], atk: [], stab: [] }, monsters: {} };
   function loadImg(src) { const i = new Image(); i.src = src; return i; }
   function initSprites() {
     const S = window.SPRITES_V2;
     if (!S) return;
     IMG.bg = loadImg(S.bg);
+    if (S.bgSanctuary) IMG.bgSanctuary = loadImg(S.bgSanctuary);
     IMG.hero.erosion = S.hero.erosion.map(loadImg);
     IMG.hero.walk = S.hero.walk.map(arr => arr.map(loadImg));
     IMG.hero.atk  = S.hero.atk.map(arr => arr.map(loadImg));
@@ -85,11 +86,14 @@
     }
   })();
 
+  // 方案 A：第 5 階段（100% 完全文字化）勇者周身活體字元池
+  const HERO_100_GLYPHS = ["文", "字", "蝕", "墨", "詛", "咒", "@", "$", "%", "¥", "滅", "裂"];
+
   // 舞台狀態
   const S = {
     floor: 1,
     floorName: "殘墨林徑",
-    erosionStage: 0,      // 0..3
+    erosionStage: 0,      // 0..4 (0%, 25%, 50%, 75%, 100%)
     enemyKind: "none",    // "none" | "monster" | "boss1" | "boss2"
     enemyName: "",
     boss2Form: 1,         // 1 = @$+%^&¥, 2 = 文字.沙坦
@@ -105,6 +109,19 @@
     sparks: [],
     dust: [],
   };
+  let pendingTimers = [];
+  function scheduleStageTimer(fn, ms) {
+    const id = setTimeout(() => {
+      pendingTimers = pendingTimers.filter(t => t !== id);
+      fn();
+    }, ms);
+    pendingTimers.push(id);
+    return id;
+  }
+  function clearStageTimers() {
+    pendingTimers.forEach(id => clearTimeout(id));
+    pendingTimers = [];
+  }
 
   function easeOutCubic(x) { return 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3); }
   function addSparks(x, y, col, n, vxBias) {
@@ -257,7 +274,7 @@
       const p = Math.min(1, S.enemyT / 1.8);
       if (p < 0.45) { implode = 1 - 0.55 * (p / 0.45); scatter = 12 * (p / 0.45); }
       else {
-        if (S.boss2Form !== 2) { S.boss2Form = 2; S.shakeT = 1.3; addSparks(cx, cy, "#ffaa33", 40, 0); }
+        if (S.boss2Form !== 2) { S.boss2Form = 2; S.shakeT = 1.3; addSparks(cx, cy, "#ffaa33", 40, 0); updateHudLabel(); }
         implode = 0.45 + 0.65 * Math.min(1, ((p - 0.45) / 0.55) * 1.6);
       }
       if (p >= 1) { S.enemyMode = "idle"; S.enemyT = 0; }
@@ -350,10 +367,20 @@
       ctx.save();
       ctx.translate(sx, sy);
       ctx.fillStyle = "#000"; ctx.fillRect(-20, -20, W + 40, H + 40);
-      if (IMG.bg && IMG.bg.complete) {
+      const isSanctuaryBg = (S.floor >= 6 || S.enemyKind === "boss1" || S.enemyKind === "boss2");
+      const activeBg = (isSanctuaryBg && IMG.bgSanctuary && IMG.bgSanctuary.complete && IMG.bgSanctuary.naturalHeight > 0)
+        ? IMG.bgSanctuary
+        : IMG.bg;
+      if (activeBg && activeBg.complete && activeBg.naturalHeight > 0) {
         ctx.save();
-        ctx.globalAlpha = S.enemyKind === "boss2" ? 0.55 : 0.78;
-        ctx.drawImage(IMG.bg, 0, 0, W, H);
+        ctx.globalAlpha = S.enemyKind === "boss2" ? 0.58 : (isSanctuaryBg ? 0.84 : 0.78);
+        ctx.drawImage(activeBg, 0, 0, W, H);
+        ctx.restore();
+      }
+      if (S.enemyKind === "boss2") {
+        ctx.save();
+        ctx.fillStyle = S.boss2Form === 2 ? "rgba(90, 6, 18, 0.34)" : "rgba(48, 8, 72, 0.32)";
+        ctx.fillRect(0, 0, W, H);
         ctx.restore();
       }
       const vig = ctx.createRadialGradient(W / 2, H / 2, 140, W / 2, H / 2, 540);
@@ -386,7 +413,7 @@
         if (S.enemyHurtT > 0) ex += Math.sin(S.enemyHurtT * 42) * 12 * S.enemyHurtT;
         ctx.save(); ctx.globalAlpha = ea * 0.75; ctx.fillStyle = "rgba(0,0,0,0.8)";
         ctx.beginPath(); ctx.ellipse(ex, 355, 108, 18, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
-        if (spr && spr.complete && ea > 0.02) {
+        if (spr && spr.complete && spr.naturalHeight > 0 && ea > 0.02) {
           const eh = 315, ew = eh * (spr.naturalWidth / spr.naturalHeight);
           ctx.save(); ctx.globalAlpha = ea;
           if (S.enemyHurtT > 0.35) ctx.filter = "brightness(4) contrast(1.4)";
@@ -421,7 +448,7 @@
         if (S.enemyHurtT > 0) ex += Math.sin(S.enemyHurtT * 42) * 12 * S.enemyHurtT;
         ctx.save(); ctx.globalAlpha = ea * 0.72; ctx.fillStyle = "rgba(0,0,0,0.78)";
         ctx.beginPath(); ctx.ellipse(ex, 355, 92, 16, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
-        if (spr && spr.complete && ea > 0.02) {
+        if (spr && spr.complete && spr.naturalHeight > 0 && ea > 0.02) {
           const eh = m.h, ew = eh * (spr.naturalWidth / spr.naturalHeight);
           const sl = ex - ew / 2, st = ey - eh / 2;
           // 非 core 光束繪於底層，core 純像素火束繪於上層
@@ -439,16 +466,17 @@
         }
       }
 
-      // 2. 繪製主角勇者（嚴格背面視角・4 階段侵蝕全對應！）
-      const er = Math.max(0, Math.min(3, S.erosionStage));
-      let hSpr = IMG.hero.erosion[er];
+      // 2. 繪製主角勇者（嚴格背面視角・5 階段侵蝕 0% / 25% / 50% / 75% / 100% 全對應！）
+      const er = Math.max(0, Math.min(4, S.erosionStage));
+      const sprIdx = Math.min(3, er);
+      let hSpr = IMG.hero.erosion[sprIdx];
       let hx = S.enemyKind === "none" ? W * 0.44 : W * 0.24;
       let hy = 278, hh = 265, ha = 1.0, hTilt = 0, hBob = 0;
 
       if (S.heroMode === "atk") {
         const p = Math.min(1, S.heroT / 0.90);
         const idx = p < 0.22 ? 0 : (p < 0.48 ? 1 : (p < 0.78 ? 2 : 3));
-        hSpr = IMG.hero.atk[er][idx];
+        hSpr = IMG.hero.atk[sprIdx][idx];
         if (idx === 1) { hx += 36 * ((p - 0.22) / 0.26); hy -= 12 * ((p - 0.22) / 0.26); }
         else if (idx === 2) { hx += 46; hy -= 16; }
         else if (idx === 3) { const u = (p - 0.78) / 0.22; hx += 46 * (1 - u); hy -= 16 * (1 - u); }
@@ -462,7 +490,7 @@
         const idx = stepIdx % 4;
         const stepPhase = stepFloat * Math.PI;
         const dScale = 1 - p * 0.55;
-        hSpr = IMG.hero.walk[er][idx];
+        hSpr = IMG.hero.walk[sprIdx][idx];
         hx = (W * 0.22) * (1 - p) + px * p;
         hy = 318 * (1 - p) + (py + 24) * p;
         hh = 265 * dScale;
@@ -486,7 +514,7 @@
         if (p >= 1) { S.heroMode = "idle"; S.heroT = 0; }
       } else if (S.heroMode === "def") {
         const p = Math.min(1, S.heroT / 1.8);
-        hSpr = IMG.hero.erosion[3];
+        hSpr = IMG.hero.erosion[sprIdx];
         ha = Math.max(0, 1 - p);
         hy += p * 18;
       } else {
@@ -503,16 +531,70 @@
         ctx.beginPath(); ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2); ctx.fill(); ctx.restore();
       });
 
-      if (hSpr && hSpr.complete && ha > 0.02) {
+      if (hSpr && hSpr.complete && hSpr.naturalHeight > 0 && ha > 0.02) {
         const hw = hh * (hSpr.naturalWidth / hSpr.naturalHeight);
+        // 方案 A 第 5 階段（100% 完全侵蝕）：背後紫紅脈動氣場 ＋ 偶發亂碼殘影
+        if (er === 4) {
+          ctx.save();
+          ctx.globalAlpha = ha;
+          ctx.globalCompositeOperation = "screen";
+          const pulse100 = 0.86 + 0.14 * Math.sin(S.globalT * 4.2);
+          const g100 = ctx.createRadialGradient(hx, hy + hBob - hh * 0.04, hh * 0.05, hx, hy + hBob - hh * 0.04, hh * 0.62 * pulse100);
+          g100.addColorStop(0.0, "rgba(224, 64, 251, 0.34)");
+          g100.addColorStop(0.48, "rgba(220, 38, 38, 0.26)");
+          g100.addColorStop(1.0, "rgba(0, 0, 0, 0)");
+          ctx.fillStyle = g100;
+          ctx.beginPath();
+          ctx.ellipse(hx, hy + hBob - hh * 0.03, hh * 0.42 * pulse100, hh * 0.56 * pulse100, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+
+          const glitchPulse = Math.sin(S.globalT * 7.5);
+          if (glitchPulse > 0.35) {
+            ctx.save();
+            ctx.globalAlpha = ha * 0.24;
+            ctx.translate(hx + (glitchPulse > 0.72 ? 5 : -4), hy + hBob - 1);
+            ctx.rotate(hTilt);
+            ctx.filter = "hue-rotate(-25deg) brightness(1.3) saturate(1.8)";
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(hSpr, -hw / 2, -hh / 2, hw, hh);
+            ctx.restore();
+          }
+        }
+
         ctx.save();
         ctx.globalAlpha = ha;
         ctx.translate(hx, hy + hBob);
         ctx.rotate(hTilt);
         if (S.heroHurtT > 0.35) ctx.filter = "brightness(3.8) contrast(1.4)";
+        else if (er === 4) ctx.filter = "contrast(1.14) saturate(1.22)";
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(hSpr, -hw / 2, -hh / 2, hw, hh);
         ctx.restore();
+
+        // 方案 A 第 5 階段（100% 完全侵蝕）：周身緩慢上升環繞的紫紅／鮮紅活體字元
+        if (er === 4) {
+          const gScale = hh / 265;
+          ctx.save();
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          for (let i = 0; i < 14; i++) {
+            const phase = (S.globalT * 0.48 + i * 0.21) % 1;
+            const angle = i * 2.15 + S.globalT * 1.35;
+            const rx = (hh * 0.22 + (i % 3) * 13 * gScale) * Math.cos(angle);
+            const ry = hh * 0.40 - phase * (hh * 0.90);
+            const alpha = Math.sin(phase * Math.PI) * 0.88 * ha;
+            const sz = Math.max(8, Math.round((11 + (i % 3) * 2.5) * gScale));
+            ctx.globalAlpha = alpha;
+            ctx.font = `bold ${sz}px monospace`;
+            ctx.shadowColor = i % 3 === 0 ? "#e040fb" : "#ff1744";
+            ctx.shadowBlur = 7 * gScale;
+            ctx.fillStyle = i % 4 === 0 ? "#ffe4f8" : (i % 2 === 0 ? "#ff4d6d" : "#e040fb");
+            const ch = HERO_100_GLYPHS[(i + Math.floor(S.globalT * 2.2)) % HERO_100_GLYPHS.length];
+            ctx.fillText(ch, hx + rx, hy + hBob + ry);
+          }
+          ctx.restore();
+        }
       }
 
       S.sparks.forEach(p => {
@@ -527,9 +609,9 @@
 
   function updateHudLabel() {
     if (!labelEl) return;
-    const pct = [0, 33, 66, 99][S.erosionStage];
+    const pct = [0, 25, 50, 75, 100][Math.max(0, Math.min(4, S.erosionStage))];
     const foe = S.enemyKind === "boss2" ? (S.boss2Form === 2 ? "文字.沙坦" : "@$+%^&¥")
-              : (S.enemyKind === "boss1" ? "前勇者魔王"
+              : (S.enemyKind === "boss1" ? (S.enemyName || "文字魔王")
               : (S.enemyKind === "monster" ? S.enemyName : "探索中"));
     labelEl.textContent = `第 ${S.floor} 層【${S.floorName}】｜${foe}｜勇者侵蝕 ${pct}%`;
   }
@@ -555,10 +637,30 @@
 
   window.AnimStage = {
     mount,
+    resetStage(floor, floorName, textEquipCount) {
+      clearStageTimers();
+      S.floor = floor || 1;
+      if (floorName) S.floorName = floorName;
+      S.erosionStage = Math.max(0, Math.min(4, textEquipCount || 0));
+      S.enemyKind = "none";
+      S.enemyName = "";
+      S.boss2Form = 1;
+      S.heroMode = "idle";
+      S.heroT = 0;
+      S.enemyMode = "idle";
+      S.enemyT = 0;
+      S.heroHurtT = 0;
+      S.enemyHurtT = 0;
+      S.shakeT = 0;
+      S.lastStepIdx = -1;
+      S.sparks = [];
+      S.dust = [];
+      updateHudLabel();
+    },
     syncState(floor, floorName, textEquipCount, enemyObj) {
       S.floor = floor || 1;
       if (floorName) S.floorName = floorName;
-      S.erosionStage = textEquipCount <= 0 ? 0 : (textEquipCount === 1 ? 1 : (textEquipCount <= 3 ? 2 : 3));
+      S.erosionStage = Math.max(0, Math.min(4, textEquipCount || 0));
       if (!enemyObj) {
         if (S.enemyMode !== "defeat") { S.enemyKind = "none"; S.enemyName = ""; }
       } else if (enemyObj.isPhase2Boss) {
@@ -572,6 +674,7 @@
       updateHudLabel();
     },
     setBattleEnemy(enemyObj) {
+      clearStageTimers();
       S.enemyMode = "idle"; S.enemyT = 0; S.heroMode = "idle"; S.heroT = 0;
       if (!enemyObj) { S.enemyKind = "none"; S.enemyName = ""; }
       else if (enemyObj.isPhase2Boss) { S.enemyKind = "boss2"; S.boss2Form = enemyObj.halfHpTriggered ? 2 : 1; S.enemyName = enemyObj.name; }
@@ -579,20 +682,25 @@
       else { S.enemyKind = "monster"; S.enemyName = enemyObj.name; }
       updateHudLabel();
     },
-    playHeroSlash() {
+    playHeroSlash(didHit = true) {
+      if (collapsed) return;
       S.heroMode = "atk"; S.heroT = 0;
-      const col = ["#fde68a", "#fca5a5", "#f97316", "#ef4444"][S.erosionStage];
-      setTimeout(() => {
+      if (!didHit) return;
+      const col = ["#fde68a", "#fca5a5", "#f97316", "#ef4444", "#e040fb"][Math.max(0, Math.min(4, S.erosionStage))];
+      scheduleStageTimer(() => {
+        if (S.enemyKind === "none") return;
         S.enemyHurtT = 1.0;
         addSparks(W * 0.68, 220, col, 24, 30);
       }, 380);
     },
-    playEnemyAttack() {
-      if (S.enemyKind === "none") return;
+    playEnemyAttack(didHit = true) {
+      if (S.enemyKind === "none" || collapsed) return;
       S.enemyMode = "atk"; S.enemyT = 0;
+      if (!didHit) return;
       const m = IMG.monsters[S.enemyName];
       const col = S.enemyKind === "boss2" ? "#ff3344" : (S.enemyKind === "boss1" ? "#f43f5e" : (m ? m.color : "#ff6666"));
-      setTimeout(() => {
+      scheduleStageTimer(() => {
+        if (S.enemyKind === "none") return;
         S.heroHurtT = 1.0;
         if (S.enemyKind !== "monster" || (m && (m.shake || m.beam))) S.shakeT = 0.9;
         addSparks(W * 0.25, 250, col, 26, -60);
@@ -600,47 +708,68 @@
     },
     playBossSelfStab() {
       return new Promise(resolve => {
-        if (S.enemyKind !== "boss1") { resolve(); return; }
+        if (S.enemyKind !== "boss1" || collapsed) { resolve(); return; }
         S.enemyMode = "stab"; S.enemyT = 0;
-        setTimeout(() => {
+        scheduleStageTimer(() => {
+          if (S.enemyKind !== "boss1") return;
           S.shakeT = 1.1;
           addSparks(W * 0.70, 220, "#fde68a", 24, 0);
           addSparks(W * 0.70, 220, "#e11d48", 22, 0);
         }, 980);
-        setTimeout(resolve, 1850);
+        scheduleStageTimer(resolve, 1850);
       });
     },
     triggerBoss2Awaken() {
       if (S.enemyKind !== "boss2") return;
+      if (collapsed) {
+        S.boss2Form = 2;
+        S.enemyMode = "idle";
+        S.enemyT = 0;
+        updateHudLabel();
+        return;
+      }
       S.enemyMode = "awaken"; S.enemyT = 0;
       updateHudLabel();
     },
     playEnemyDefeat() {
       if (S.enemyKind === "none") return;
+      if (collapsed) {
+        S.enemyKind = "none"; S.enemyMode = "idle"; S.enemyT = 0;
+        updateHudLabel();
+        return;
+      }
       S.enemyMode = "defeat"; S.enemyT = 0;
       addSparks(W * 0.70, 225, "#ffd266", 34, 0);
-      setTimeout(() => {
+      scheduleStageTimer(() => {
         if (S.enemyMode === "defeat") { S.enemyKind = "none"; S.enemyMode = "idle"; updateHudLabel(); }
       }, 1250);
     },
     playPortalWalk(nextFloor, nextFloorName) {
       return new Promise(resolve => {
         S.enemyKind = "none"; S.enemyMode = "idle";
-        S.heroMode = "portal"; S.heroT = 0; S.lastStepIdx = -1;
         if (nextFloor) S.floor = nextFloor;
         if (nextFloorName) S.floorName = nextFloorName;
+        if (collapsed) {
+          S.heroMode = "idle"; S.heroT = 0; S.lastStepIdx = -1;
+          updateHudLabel();
+          resolve();
+          return;
+        }
+        S.heroMode = "portal"; S.heroT = 0; S.lastStepIdx = -1;
         updateHudLabel();
-        setTimeout(resolve, 2550);
+        scheduleStageTimer(resolve, 2550);
       });
     },
     playHeroVictory() {
       S.enemyKind = "none";
-      S.heroMode = "vic"; S.heroT = 0;
-      addSparks(W * 0.44, 240, "#fde047", 36, 0);
+      S.heroMode = collapsed ? "idle" : "vic";
+      S.heroT = 0;
+      if (!collapsed) addSparks(W * 0.44, 240, "#fde047", 36, 0);
+      updateHudLabel();
     },
     playHeroDefeat() {
       S.heroMode = "def"; S.heroT = 0;
-      addSparks(W * 0.25, 270, "#ef4444", 36, 0);
+      if (!collapsed) addSparks(W * 0.25, 270, "#ef4444", 36, 0);
     },
   };
 
