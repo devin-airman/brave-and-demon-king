@@ -8,6 +8,15 @@
   <meta property="og:title" content="勇者與魔王">
   <meta property="og:description" content="暗黑像素 × 文字冒險 RPG">
   <meta property="og:type" content="website">
+  <meta name="theme-color" content="#06060b">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="勇者與魔王">
+  <!-- PWA_EXTERNAL_LINKS_START -->
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <!-- PWA_EXTERNAL_LINKS_END -->
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -17,9 +26,13 @@
   <div class="sub" id="title-sub"></div>
   <div class="sub"><span class="cursor">▌</span></div>
   <div class="menu" id="title-main-menu">
+    <button id="btn-continue" class="hidden"></button>
     <button id="btn-start">開始遊戲</button>
     <button id="btn-intro">遊戲介紹</button>
     <button id="btn-compendium">技能圖鑑</button>
+    <button id="btn-title-saves">存檔管理</button>
+    <button id="btn-install-pwa" class="hidden">📲 安裝離線 App（自動更新）</button>
+    <button id="btn-download-offline">⬇ 下載離線單檔版（v3）</button>
   </div>
   <div class="menu hidden" id="title-mode-menu">
     <div class="mode-prompt" id="mode-prompt-title">請選擇本局遊戲模式：</div>
@@ -27,6 +40,7 @@
     <button id="btn-mode-poker">撲克模式</button>
     <button id="btn-mode-back">返回</button>
   </div>
+  <div id="title-toast" class="title-toast hidden" role="status" aria-live="polite"></div>
 </div>
 
 <!-- 遊戲介紹畫面 -->
@@ -174,6 +188,36 @@
       <p>已為勇者自動裝備<strong>無敵套裝（物理武器 999、魔法武器 999、物理防禦 999、魔法防禦 999）</strong>並補滿生命！請選擇你要傳送測試的樓層：</p>
       <div class="tester-floor-list" id="tester-floor-list"></div>
     </div>
+  </div>
+</div>
+
+<!-- 存檔與讀檔管理視窗（待辦 #22：安全回合節點存檔＋自動存檔＋手動 3 槽＋JSON 匯出／匯入） -->
+<div id="save-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="save-modal-title">
+  <div class="save-modal-box">
+    <div class="save-modal-header">
+      <span id="save-modal-title">💾 存檔與讀檔管理</span>
+      <button type="button" id="btn-close-save" class="mini-btn">✕ 關閉</button>
+    </div>
+    <div class="save-modal-body">
+      <div id="save-modal-notice" class="save-notice hidden"></div>
+      <div id="save-modal-toast" class="save-toast hidden" aria-live="polite"></div>
+      <div id="save-slots-container" class="save-slots-container"></div>
+      <div class="save-modal-footer">
+        <button type="button" id="btn-save-import" class="save-tool-btn">📥 匯入存檔 (.json)</button>
+        <button type="button" id="btn-save-export-current" class="save-tool-btn hidden">📤 匯出目前進度 (.json)</button>
+        <button type="button" id="btn-save-go-title" class="save-tool-btn save-tool-danger hidden">🏠 返回標題畫面</button>
+        <input type="file" id="save-import-input" class="hidden" accept=".json,application/json">
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 待辦 #23 新增：PWA 新版本自動更新非侵入式橫幅 -->
+<div id="pwa-update-banner" class="pwa-update-banner hidden" role="status" aria-live="polite">
+  <span id="pwa-update-text">✨ 偵測到新版《勇者與魔王》，點擊立即更新（存檔完整保留）</span>
+  <div class="pwa-update-actions">
+    <button type="button" id="btn-pwa-apply-update" class="mini-btn">立即更新</button>
+    <button type="button" id="btn-pwa-dismiss-update" class="mini-btn">稍後</button>
   </div>
 </div>
 

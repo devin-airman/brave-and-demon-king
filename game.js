@@ -18,6 +18,9 @@ let equipExpanded = false; // 頂部裝備浮動版面展開狀態
 let skillExpanded = false; // 頂部技能浮動版面展開狀態
 let isBattleDrawerActive = false; // 是否正在拉下的戰鬥對話框中輸出
 let historyLogs = []; // 歷史對話紀錄（包含一般對話、戰鬥標題、戰鬥對話與雙行戰報）
+let latestSafeSnapshot = null; // 待辦 #22：最近一次安全回合節點快照（方案 1A）
+let isAtSafeCheckpoint = false; // 待辦 #22：目前是否位於安全回合節點（非戰鬥／非事件進行中）
+let runSessionId = 0; // 待辦 #22：開新局／讀檔／返回標題遞增，用於安全中止進行中的舊非同步戰鬥演出
 
 const $status = document.getElementById("status");
 const $enemyPanel = document.getElementById("enemy-panel");
@@ -1021,7 +1024,11 @@ function equipTesterSuit() {
 }
 
 function jumpToTesterFloor(targetFloor, targetRound = 1) {
+  runSessionId++;
   closeTesterModal();
+  if (typeof closeSaveModal === "function") closeSaveModal();
+  isAtSafeCheckpoint = false;
+  latestSafeSnapshot = null;
   isBattleDrawerActive = false;
   if ($battleDrawer) $battleDrawer.classList.remove("open");
   if ($battleLog) $battleLog.innerHTML = "";
@@ -1196,6 +1203,7 @@ function renderStatus() {
           <button type="button" class="mini-btn" id="btn-toggle-skill"></button>
           <button type="button" class="mini-btn" id="btn-toggle-equip"></button>
           <button type="button" class="mini-btn" id="btn-open-history">歷史對話</button>
+          <button type="button" class="mini-btn" id="btn-open-save">存檔</button>
         </div>
       </div>
       <div class="bars-row">
@@ -1241,6 +1249,8 @@ function renderStatus() {
     }
     const $btnHist = document.getElementById("btn-open-history");
     if ($btnHist) $btnHist.onclick = openHistoryModal;
+    const $btnSave = document.getElementById("btn-open-save");
+    if ($btnSave) $btnSave.onclick = () => openSaveModal("game");
   }
 
   const $title = document.getElementById("hero-panel-title");
@@ -1374,12 +1384,12 @@ function renderStatus() {
       ? `<div class="equip-drawer-sword-line">神聖誓約：${escapeHtml(itemText(swordItem))}</div>`
       : "";
     $drawer.innerHTML = `
-      <div class="floating-drawer-header"><span>當前穿戴裝備（5 格常駐＋前勇者遺物）</span><button type="button" class="mini-btn" id="btn-close-equip-drawer">✕ 關閉</button></div>
+      <div class="floating-drawer-header"><span>當前穿戴裝備（5 格常駐）</span><button type="button" class="mini-btn" id="btn-close-equip-drawer">✕ 關閉</button></div>
       <div>物理武器：${escapeHtml(itemText(hero.equip.physWeapon))}</div>
       <div>魔法武器：${escapeHtml(itemText(hero.equip.magWeapon))}</div>
       <div>裝甲：${escapeHtml(itemText(hero.equip.armor))}</div>
       <div>盾牌：${escapeHtml(itemText(hero.equip.shield))}</div>
-      <div class="equip-drawer-relic-line">飾品（前勇者遺物）：${escapeHtml(itemText(hero.equip.accessory))}</div>
+      <div class="equip-drawer-relic-line">飾品：${escapeHtml(itemText(hero.equip.accessory))}</div>
       ${swordRowHtml}`;
     const $btnCloseEq = document.getElementById("btn-close-equip-drawer");
     if ($btnCloseEq) {
@@ -1635,6 +1645,7 @@ if ($pokerDraw) {
 
 // 進入戰鬥動畫：先顯示「戰鬥開始了！！！」並漸漸消失，隨後從頂部拉下戰鬥對話框
 async function openBattleDrawerAnim(enemyName) {
+  const mySession = runSessionId;
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   if ($battleLog) $battleLog.innerHTML = "";
   if ($battleDrawerTitle) {
@@ -1649,12 +1660,17 @@ async function openBattleDrawerAnim(enemyName) {
     $battleIntroOverlay.classList.add("active");
     await waitSkippableMs(BATTLE_INTRO_MS);
     $battleIntroOverlay.classList.remove("active");
+    if (mySession !== runSessionId) return;
   }
 
   if ($battleDrawer) {
     $battleDrawer.classList.add("open");
     if (!reduce) {
       await sleep(BATTLE_DRAWER_MS);
+      if (mySession !== runSessionId) {
+        $battleDrawer.classList.remove("open");
+        return;
+      }
     }
   }
   isBattleDrawerActive = true;
@@ -2247,7 +2263,7 @@ function buildFloorDeck(fl) {
       return {
         id: `fl${fl}_card${idx}_${Math.random()}`,
         type: "accessory_relic",
-        label: "發現前代勇者遺留的飾品箱，探索遺物",
+        label: "發現前人遺留的飾品箱，探索舊物",
       };
     } else {
       return {
@@ -2270,6 +2286,7 @@ function drawFromDeck(deck, count) {
 }
 
 function newGame(selectedMode) {
+  runSessionId++;
   if (selectedMode === "dice" || selectedMode === "poker") {
     gameMode = selectedMode;
   }
@@ -2284,6 +2301,9 @@ function newGame(selectedMode) {
   closeTesterModal();
   closeSkillChoiceModal();
   closeAccessoryChoiceModal();
+  if (typeof closeSaveModal === "function") closeSaveModal();
+  latestSafeSnapshot = null;
+  isAtSafeCheckpoint = false;
   lastHeroHp = HERO_BASE.hp;
   lastEnemyHp = null;
   lastHeroShield = HERO_BASE.shield;
@@ -2342,6 +2362,8 @@ function newGame(selectedMode) {
 
 // 第十六版（v16）：由第 5 層第 6 回合踏入第 6 層【文字聖殿】（純劇情跨層，維持 68 Max HP 平衡）
 async function enterBossSanctuary() {
+  const mySession = runSessionId;
+  isAtSafeCheckpoint = false;
   setChoices([]);
   floor = 6;
   round = 1;
@@ -2357,11 +2379,17 @@ async function enterBossSanctuary() {
     log(line, "big");
   }
   await playStorySequence(enterLines);
+  if (mySession !== runSessionId) return;
   await bossAppearAnim();
+  if (mySession !== runSessionId) return;
+  isAtSafeCheckpoint = true;
+  latestSafeSnapshot = captureSafeSnapshot("sanctuary_boss1", []);
+  writeAutoSave(latestSafeSnapshot);
   setChoices([
     {
       label: typeof BOSS_ENGAGE_BTN_TEXT !== "undefined" ? BOSS_ENGAGE_BTN_TEXT : "【魔王】迎戰！",
       action: () => {
+        isAtSafeCheckpoint = false;
         turn++;
         startBattle(BOSS);
       },
@@ -2369,10 +2397,38 @@ async function enterBossSanctuary() {
   ]);
 }
 
-// 顯示當前樓層與回合的選項（完全不提及牌庫／抽取庫）
-function presentRound() {
+// 顯示當前樓層與回合的選項（完全不提及牌庫／抽取庫；支援讀檔還原相同分岔選項 forcedDrawnIds）
+function presentRound(forcedDrawnIds = null, isRestore = false) {
   enemy = null;
   renderStatus();
+
+  // 先決定本回合抽出之選項並擷取安全回合節點快照（於印出本回合 log 之前擷取，避免讀檔時歷史紀錄重複）
+  let drawn = [];
+  let currentDrawnIds = [];
+  if (round < ROUNDS_PER_FLOOR) {
+    if (Array.isArray(forcedDrawnIds) && forcedDrawnIds.length > 0) {
+      const seenIds = new Set();
+      forcedDrawnIds.forEach(cid => {
+        if (typeof cid !== "string" || seenIds.has(cid)) return;
+        const found = floorDeck.find(c => c.id === cid);
+        if (found) {
+          seenIds.add(cid);
+          drawn.push(found);
+        }
+      });
+    }
+    if (drawn.length === 0) {
+      drawn = drawFromDeck(floorDeck, 2);
+    }
+    currentDrawnIds = drawn.map(c => c.id);
+  }
+
+  isAtSafeCheckpoint = true;
+  latestSafeSnapshot = captureSafeSnapshot("round", currentDrawnIds);
+  if (!isRestore) {
+    writeAutoSave(latestSafeSnapshot);
+  }
+
   sep();
   const fInfo = getFloorInfo(floor);
   log(`第 ${floor} 層【${fInfo.name}】— 第 ${round} / ${ROUNDS_PER_FLOOR} 回合（總第 ${turn} 回合）。`);
@@ -2385,6 +2441,7 @@ function presentRound() {
         {
           label: `【傳送門 + 寶箱】開啟第 ${floor} 層跨層寶箱並前往第 ${floor + 1} 層`,
           action: () => {
+            isAtSafeCheckpoint = false;
             turn++;
             triggerPortalChestFlow();
           },
@@ -2396,6 +2453,7 @@ function presentRound() {
         {
           label: typeof SANCTUARY_BTN_TEXT !== "undefined" ? SANCTUARY_BTN_TEXT : "【文字聖殿】踏入文字聖殿",
           action: () => {
+            isAtSafeCheckpoint = false;
             turn++;
             enterBossSanctuary();
           },
@@ -2406,7 +2464,6 @@ function presentRound() {
   }
 
   // 第 1–5 回合：二選一遭遇（第 5 回合為本層最後一段路途）
-  const drawn = drawFromDeck(floorDeck, 2);
   if (drawn.length > 1) {
     log("前方出現了兩條分岔的道路，請選擇你的下一步行動：");
   } else {
@@ -2423,6 +2480,7 @@ function presentRound() {
 
 // 玩家選擇一個行動後執行
 function selectCard(card) {
+  isAtSafeCheckpoint = false;
   const idx = floorDeck.findIndex(c => c.id === card.id);
   if (idx !== -1) floorDeck.splice(idx, 1);
   turn++;
@@ -2512,11 +2570,14 @@ function buildAccessoryCardHtml(acc, idx) {
   const isPoker = acc.mode === "poker";
   const rectCls = isPoker ? "acc-choice-rect acc-suit-poker" : "acc-choice-rect";
   const badgeCls = isPoker ? "acc-badge poker-suit" : "acc-badge";
+  const badgeHtml = acc.suitBadge
+    ? `<span class="${badgeCls}">${escapeHtml(acc.suitBadge)}</span>`
+    : "";
   return `
     <button type="button" class="${rectCls}" data-acc-idx="${idx}">
       <div class="rect-top">
         <span class="rect-name">【${escapeHtml(acc.name)}】</span>
-        <span class="${badgeCls}">${escapeHtml(acc.suitBadge || "前勇者遺物")}</span>
+        ${badgeHtml}
       </div>
       <div class="acc-buff-line">✦ 增益：${escapeHtml(acc.buffText)}</div>
       <div class="acc-cost-line">✕ 代價：${escapeHtml(acc.costText)}</div>
@@ -2531,20 +2592,21 @@ async function triggerAccessoryCardEvent(onDone) {
   const candidates = drawFromDeck(pool, drawCnt);
 
   if (candidates.length === 0) {
-    log("你打開了前代勇者留下的木匣，裡面已經空無一物。", "dim");
+    log("你打開了前人留下的木匣，裡面已經空無一物。", "dim");
     setChoices([{ label: "繼續前進", action: onDone }]);
     return;
   }
 
   const loreLine = (typeof ACCESSORY_EVENT_LORE_LINES !== "undefined" && ACCESSORY_EVENT_LORE_LINES.length > 0)
     ? randomPick(ACCESSORY_EVENT_LORE_LINES)
-    : "你發現了前代勇者遺留的實物飾品箱，沒有半點文字侵蝕的氣息……";
+    : "你發現了一只未受文字侵蝕的舊木匣，沒有半點冰冷文字的氣息……";
   log(loreLine, "hit");
   await playStorySequence([loreLine]);
 
-  log("飾品箱中靜靜擺放著三件前代勇者的遺物（皆為實物遺物，不影響文字侵蝕與徒手通關）：", "big");
+  log("飾品箱中靜靜擺放著三件未受文字化的實物飾品（不會加深肉身侵蝕）：", "big");
   candidates.forEach((acc, idx) => {
-    log(`${idx + 1}. 【${acc.name}】（${acc.suitBadge}）— 增益：${acc.buffText}｜代價：${acc.costText}`);
+    const suitTag = acc.suitBadge ? `（${acc.suitBadge}）` : "";
+    log(`${idx + 1}. 【${acc.name}】${suitTag}— 增益：${acc.buffText}｜代價：${acc.costText}`);
   });
   const curAcc = getHeroAccessory();
   const curInfo = curAcc
@@ -2557,7 +2619,7 @@ async function triggerAccessoryCardEvent(onDone) {
   const cardsHtml = candidates.map((acc, idx) => buildAccessoryCardHtml(acc, idx)).join("");
   $modal.innerHTML = `
     <div class="skill-choice-container">
-      <div class="skill-choice-header">【前勇者的遺物箱】請選擇 1 件飾品（或放棄）</div>
+      <div class="skill-choice-header">【塵封的飾品箱】請選擇 1 件飾品（或放棄）</div>
       <div class="skill-choice-sub">${escapeHtml(curInfo)}</div>
       <div class="skill-choice-cards">${cardsHtml}</div>
       <button type="button" class="skill-choice-skip-btn" id="btn-acc-skip">放棄（不裝備飾品）</button>
@@ -2573,9 +2635,9 @@ async function triggerAccessoryCardEvent(onDone) {
       const prev = getHeroAccessory();
       equipHeroAccessory(picked);
       if (prev) {
-        log(`你卸下了【${prev.name}】，配戴了前勇者遺物【${picked.name}】！`, "big");
+        log(`你卸下了【${prev.name}】，配戴了飾品【${picked.name}】！`, "big");
       } else {
-        log(`你配戴了前勇者遺物【${picked.name}】！`, "big");
+        log(`你配戴了飾品【${picked.name}】！`, "big");
       }
       log(`✦ 增益：${picked.buffText}`, "hit");
       log(`✕ 代價：${picked.costText}`, "text-curse");
@@ -2588,7 +2650,7 @@ async function triggerAccessoryCardEvent(onDone) {
   if ($skipBtn) {
     $skipBtn.addEventListener("click", () => {
       closeAccessoryChoiceModal();
-      log("你謹慎地闔上了遺物箱，沒有配戴任何飾品。", "dim");
+      log("你謹慎地闔上了木匣，沒有配戴任何飾品。", "dim");
       renderStatus();
       setChoices([{ label: "繼續前進", action: onDone }]);
     });
@@ -2605,7 +2667,8 @@ function offerSingleAccessory(relic, sourceLabel, onDone) {
   const curInfo = curAcc
     ? `目前配戴飾品：【${curAcc.name}】（${curAcc.desc}）`
     : "目前配戴飾品：無";
-  log(`【意外收穫】${sourceLabel}竟藏著一件前代勇者遺留的飾品：【${relic.name}】（${relic.suitBadge}）！`, "big");
+  const suitTag = relic.suitBadge ? `（${relic.suitBadge}）` : "";
+  log(`【意外收穫】${sourceLabel}竟藏著一件未受文字化的實物飾品：【${relic.name}】${suitTag}！`, "big");
   log(`✦ 增益：${relic.buffText}｜✕ 代價：${relic.costText}`);
   log(curInfo, "dim");
   renderStatus();
@@ -2614,7 +2677,7 @@ function offerSingleAccessory(relic, sourceLabel, onDone) {
   const cardHtml = buildAccessoryCardHtml(relic, 0);
   $modal.innerHTML = `
     <div class="skill-choice-container">
-      <div class="skill-choice-header">【意外發現前勇者遺物】${escapeHtml(sourceLabel)}</div>
+      <div class="skill-choice-header">【意外發現飾品】${escapeHtml(sourceLabel)}</div>
       <div class="skill-choice-sub">${escapeHtml(curInfo)}</div>
       <div class="skill-choice-cards">${cardHtml}</div>
       <button type="button" class="skill-choice-skip-btn" id="btn-acc-single-skip">放棄（保留現有飾品）</button>
@@ -2628,9 +2691,9 @@ function offerSingleAccessory(relic, sourceLabel, onDone) {
       const prev = getHeroAccessory();
       equipHeroAccessory(relic);
       if (prev) {
-        log(`你卸下了【${prev.name}】，配戴了前勇者遺物【${relic.name}】！`, "big");
+        log(`你卸下了【${prev.name}】，配戴了飾品【${relic.name}】！`, "big");
       } else {
-        log(`你配戴了前勇者遺物【${relic.name}】！`, "big");
+        log(`你配戴了飾品【${relic.name}】！`, "big");
       }
       renderStatus();
       onDone();
@@ -2640,7 +2703,7 @@ function offerSingleAccessory(relic, sourceLabel, onDone) {
   if ($skipBtn) {
     $skipBtn.addEventListener("click", () => {
       closeAccessoryChoiceModal();
-      log(`你放棄了前勇者遺物【${relic.name}】。`, "dim");
+      log(`你放棄了飾品【${relic.name}】。`, "dim");
       renderStatus();
       onDone();
     });
@@ -2777,6 +2840,7 @@ async function onPickSkillCandidate(newSkill, backToCandidatesFn) {
 
 /* ===== 第 6 回合：跨層寶箱與傳送門完整動畫鏈（第九版升級，延長開箱 2.8 秒與傳送門 3.0 秒） ===== */
 async function triggerPortalChestFlow() {
+  isAtSafeCheckpoint = false;
   setChoices([]); // 禁用點擊防跳過
 
   // 1. 播放開寶箱全螢幕文字動畫（延長至 2.8 秒，變暗＋黃字淡出）
@@ -3186,7 +3250,7 @@ async function useCombatSkill(sk) {
   // ── A. 不跳過攻擊之技能（施放時播放前導特效，若非立即生效則同步飛出光點生成頂部 Buff 標籤） ──
   if (!sk.skipAttack) {
     if (sk.id === "ink_flame") {
-      log("勇者施放【墨焰燃蝕】！字元烈焰纏繞武器，本回合攻擊命中且造成傷害後將使敵方陷入 3 回合【燃燒】（每回合結束自動扣除目標當前剩餘生命的 1/6，單跳上限 16 點）！", "hit");
+      log("勇者施放【墨焰燃蝕】！字元烈焰纏繞武器，本回合攻擊命中且造成傷害後將使敵方陷入 3 回合【燃燒】（每回合結束自動扣除目標當前剩餘生命的 1/8，無傷害上限）！", "hit");
       await Promise.all([
         playDialogueMicroGlow("glow-orange-micro", 680),
         playSkillActivateToBuffAnim($dialogueStage, "#ff4d4d", () => {
@@ -3469,6 +3533,8 @@ async function useCombatSkill(sk) {
 }
 
 async function startBattle(template) {
+  const mySession = runSessionId;
+  isAtSafeCheckpoint = false;
   if (template.isPhase2Boss) {
     // 二階段（方案 B）：HP 135，1:1 鏡像複製勇者（排除勇者之劍與測試者 999 裝備），前半血處於【亂碼侵蝕】（攻擊×1.05／吸血+2）
     const mirror = calcMirrorStatsForPhase2(HERO_BASE, hero.equip);
@@ -3572,6 +3638,7 @@ async function startBattle(template) {
   // 播放「戰鬥開始了！！！」漸隱動畫，並從對話框頂部拉下專屬戰鬥對話框
   if (window.AnimStage && enemy) window.AnimStage.setBattleEnemy(enemy);
   await openBattleDrawerAnim(enemy.name);
+  if (mySession !== runSessionId || !enemy) return;
 
   log(`對手是${enemy.name}！`, "big");
   if (!enemy.isBoss && !enemy.isPhase2Boss && enemy.introDesc) {
@@ -3584,6 +3651,7 @@ async function startBattle(template) {
       : "勇者握緊武器，隱約察覺到魔王身上的劍氣與力量有些古怪，似乎根本不屬於這個冰冷的文字世界……";
     log(introLine, "text-curse");
     await playStorySequence([introLine]);
+    if (mySession !== runSessionId || !enemy) return;
   } else if (enemy.isPhase2Boss) {
     const p2IntroLines = (typeof PHASE2_INTRO_TEXTS !== "undefined" && PHASE2_INTRO_TEXTS.length > 0)
       ? PHASE2_INTRO_TEXTS
@@ -3596,6 +3664,7 @@ async function startBattle(template) {
     }
     log(`【精神世界】${enemy.name}完全複製了你身上的文字裝備與基礎能力（不包含飾品【勇者之劍】與局內技能），外層覆蓋著無法被秒殺的【亂碼障壁】（鎖血門檻 ${PHASE2_BOSS_HALF_HP_LOCK} 點）並發動【亂碼侵蝕】（攻擊×${PHASE2_BOSS_INIT_MULT}）！`, "text-curse");
     await playStorySequence(p2IntroLines);
+    if (mySession !== runSessionId || !enemy) return;
   }
 
   if (enemy.type === "chaos" && !enemy.isPhase2Boss) {
@@ -4159,8 +4228,8 @@ async function heroAttack(atkType) {
       delete hero.turnBuff.applyBurn;
       if (enemy.hp > 0 && actualEnemyTotalDmg > 0) {
         enemy.burnTurns = 3;
-        const nextTickVal = Math.min(16, Math.max(1, Math.floor(enemy.hp / 6)));
-        log(`【墨焰燃蝕】${enemy.name}被字元烈焰引燃，陷入【燃燒】狀態（每回合結束扣除 1/6 當前剩餘生命，單跳上限 16 點［預計扣除 ${nextTickVal} 點］，持續 3 回合）！`, "hit");
+        const nextTickVal = Math.max(1, Math.floor(enemy.hp / 8));
+        log(`【墨焰燃蝕】${enemy.name}被字元烈焰引燃，陷入【燃燒】狀態（每回合結束扣除 1/8 當前剩餘生命，無傷害上限［預計扣除 ${nextTickVal} 點］，持續 3 回合）！`, "hit");
         renderStatus();
         await Promise.all([burnFlyP, playEnemyFlameHitFx(1280)]);
       } else {
@@ -4217,7 +4286,7 @@ async function heroAttack(atkType) {
   await finishHeroTurnAndEnemyAct(attackHit);
 }
 
-// 勇者完成本回合行動（普攻或跳過攻擊技能）後的統一結算流程：燃燒扣血（1/6 當前剩餘生命，單跳上限 16 點）➔ 階段判定 ➔ 技能 CD 遞減 ➔ 敵方行動
+// 勇者完成本回合行動（普攻或跳過攻擊技能）後的統一結算流程：燃燒扣血（1/8 當前剩餘生命，無傷害上限）➔ 階段判定 ➔ 技能 CD 遞減 ➔ 敵方行動
 async function finishHeroTurnAndEnemyAct(didAttackAction) {
   if (!enemy) return;
 
@@ -4233,10 +4302,10 @@ async function finishHeroTurnAndEnemyAct(didAttackAction) {
 
   if (enemy.hp <= 0) { await winBattle(); return; }
 
-  // 結算敵方身上的【燃燒】持續傷害（每回合結束自動扣除目標當前剩餘生命值的 1/6 真實傷害，單跳上限 16 點；二階段未露真名前受 67 點鎖血保護）
+  // 結算敵方身上的【燃燒】持續傷害（每回合結束自動扣除目標當前剩餘生命值的 1/8 真實傷害，無傷害上限；二階段未露真名前受 67 點鎖血保護）
   if (enemy.burnTurns && enemy.burnTurns > 0 && enemy.hp > 0) {
     const burnBeforeHp = enemy.hp;
-    const burnDmg = Math.min(16, Math.max(1, Math.floor(enemy.hp / 6)));
+    const burnDmg = Math.max(1, Math.floor(enemy.hp / 8));
     const lockHp = (typeof PHASE2_BOSS_HALF_HP_LOCK !== "undefined") ? PHASE2_BOSS_HALF_HP_LOCK : 67;
     let burnLockedByBarrier = false;
     if (enemy.isPhase2Boss && !enemy.halfHpTriggered && (enemy.hp - burnDmg) < lockHp) {
@@ -4249,7 +4318,7 @@ async function finishHeroTurnAndEnemyAct(didAttackAction) {
     enemy.burnTurns--;
     renderStatus();
     const burnLockNote = burnLockedByBarrier ? `；亂碼障壁鎖血 ${lockHp}，溢出傷害被吸收` : "";
-    log(`【燃燒】字元烈焰持續灼燒${enemy.name}（扣除 1/6 當前生命，單跳上限 16 點），造成 ${actualBurnDmg} 點真實傷害（剩餘持續 ${enemy.burnTurns} 回合${burnLockNote}）！`, "hit");
+    log(`【燃燒】字元烈焰持續灼燒${enemy.name}（扣除 1/8 當前生命），造成 ${actualBurnDmg} 點真實傷害（剩餘持續 ${enemy.burnTurns} 回合${burnLockNote}）！`, "hit");
     await Promise.all([playEnemyFlameHitFx(1280), enemyHitAnim(true, "none")]);
     await sleep(220);
     if (enemy.hp <= 0) { await winBattle(); return; }
@@ -4632,6 +4701,9 @@ async function winBattle() {
 
     // 隱藏彩蛋：全程未穿戴任何文字裝備（完全徒手／初始狀態，共 5 句文字消失效果）
     if (isCompletelyUnarmed()) {
+      clearAutoSave();
+      latestSafeSnapshot = null;
+      isAtSafeCheckpoint = false;
       log("【隱藏彩蛋】你全程沒有借助任何文字裝備的力量，以純粹的血肉之軀擊倒了文字魔王，揭開了他是前代勇者的真相！", "big");
       for (const line of UNARMED_EGG_TEXTS) {
         log(line, "hit");
@@ -4677,6 +4749,9 @@ async function winBattle() {
 
   // 二階段（文字.沙坦）被擊敗：收回戰鬥拉簾、清空頂部字印徽章、先播放「文字.沙坦」真名裂痕崩解灰燼動畫，再依【勇者之劍】是否仍有剩餘殘魂播放對應勝利結局文字消失動畫
   if (enemy.isPhase2Boss) {
+    clearAutoSave();
+    latestSafeSnapshot = null;
+    isAtSafeCheckpoint = false;
     await closeBattleDrawerAnim();
     enemy = null;
     hero.trueNameStunActive = false;
@@ -4745,6 +4820,9 @@ async function winBattle() {
 
 function loseGame() {
   gameOver = true;
+  clearAutoSave();
+  latestSafeSnapshot = null;
+  isAtSafeCheckpoint = false;
   hero.hp = 0;
   const wasPhase2 = !!(enemy && enemy.isPhase2Boss);
   const wasPhase1Boss = !!(enemy && enemy.isBoss);
@@ -4833,6 +4911,9 @@ function showScreen(target, beforeShow) {
   setTimeout(() => {
     [$title, $intro, $compendium, $game].filter(Boolean).forEach(el => el.classList.add("hidden"));
     if (beforeShow) beforeShow();
+    if (target === $title && typeof refreshTitleContinueButton === "function") {
+      refreshTitleContinueButton();
+    }
     target.classList.remove("hidden");
     target.classList.remove("enter");
     void target.offsetWidth;
@@ -4849,6 +4930,9 @@ function resetTitleMenu() {
   if ($titleMainMenu && $titleModeMenu) {
     $titleMainMenu.classList.remove("hidden");
     $titleModeMenu.classList.add("hidden");
+  }
+  if (typeof refreshTitleContinueButton === "function") {
+    refreshTitleContinueButton();
   }
 }
 
@@ -4869,7 +4953,10 @@ function showReplayModeChoices() {
   ]);
 }
 
-function goTitle() { showScreen($title, resetTitleMenu); }
+function goTitle() {
+  runSessionId++;
+  showScreen($title, resetTitleMenu);
+}
 function goIntro() { showScreen($intro, () => { document.getElementById("intro-box").scrollTop = 0; }); }
 function goGameWithMode(selectedMode) {
   showScreen($game, () => {
@@ -4907,7 +4994,7 @@ function renderCompendium(filterCat = "all") {
   }
 
   const catMeta = [
-    { key: "attack", title: "⚔️ 【攻擊類技能】（共 5 種｜紅色邊框：專注破盾、燃血真傷、1/6當前生命燃燒、破防與吸血）" },
+    { key: "attack", title: "⚔️ 【攻擊類技能】（共 5 種｜紅色邊框：專注破盾、燃血真傷、1/8當前生命燃燒、破防與吸血）" },
     { key: "defense", title: "🛡️ 【防禦類技能】（共 5 種｜黃色邊框：專注生成黃色技能護盾、反震波紋、晶化減傷保護與雙回）" },
     { key: "charge", title: "⚡ 【蓄力類技能】（共 5 種｜綠色邊框：當回合聚氣成點化為常駐 Buff，下次普攻或下回合爆發）" },
   ];
@@ -4957,3 +5044,1379 @@ if ($compTabs) {
     };
   });
 }
+
+/* =========================================================
+   待辦 #22 新增：遊戲存檔／讀檔系統（方案 1A：安全回合節點存檔＋自動存檔＋手動 3 槽＋.json 匯出／匯入）
+   ========================================================= */
+const SAVE_VERSION = 1;
+const GAME_VERSION = "gemini_v3";
+const SAVE_STORAGE_KEY = "brave_vs_demon_saves_v1";
+const SAVE_MANUAL_SLOT_COUNT = 3;
+const SAVE_HISTORY_MAX_ITEMS = 180;
+
+let saveStorageRestricted = false;
+let memorySaveStore = { auto: null, slots: [null, null, null] };
+let saveModalContext = "title"; // "title" | "game"
+let pendingSaveConfirm = null;  // { key: string, timerId: number }
+let saveToastTimer = null;
+
+const $saveModal = document.getElementById("save-modal");
+const $saveModalNotice = document.getElementById("save-modal-notice");
+const $saveModalToast = document.getElementById("save-modal-toast");
+const $saveSlotsContainer = document.getElementById("save-slots-container");
+const $btnCloseSave = document.getElementById("btn-close-save");
+const $btnSaveImport = document.getElementById("btn-save-import");
+const $btnSaveExportCurrent = document.getElementById("btn-save-export-current");
+const $btnSaveGoTitle = document.getElementById("btn-save-go-title");
+const $saveImportInput = document.getElementById("save-import-input");
+const $btnContinue = document.getElementById("btn-continue");
+const $btnTitleSaves = document.getElementById("btn-title-saves");
+
+function deepCloneJson(val) {
+  if (val === undefined || val === null) return null;
+  try {
+    return JSON.parse(JSON.stringify(val));
+  } catch (e) {
+    return null;
+  }
+}
+
+function createEmptySaveStore() {
+  return { auto: null, slots: [null, null, null] };
+}
+
+function formatSaveTimestamp(isoStr) {
+  if (!isoStr) return "未知時間";
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return "未知時間";
+  const pad = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatSaveFilenameStamp(isoStr) {
+  const d = isoStr ? new Date(isoStr) : new Date();
+  const safeD = Number.isNaN(d.getTime()) ? new Date() : d;
+  const pad = n => String(n).padStart(2, "0");
+  return `${safeD.getFullYear()}${pad(safeD.getMonth() + 1)}${pad(safeD.getDate())}_${pad(safeD.getHours())}${pad(safeD.getMinutes())}`;
+}
+
+function buildSaveSummaryFromState(st, checkpointType) {
+  const fInfo = getFloorInfo(st.floor);
+  const eqCount = countTextEquipPieces(st.hero ? st.hero.equip : null);
+  const erosionPct = Math.min(100, Math.round((eqCount / 4) * 100));
+  const hasAcc = !!(st.hero && st.hero.equip && st.hero.equip.accessory && !st.hero.equip.accessory.isHeroSword);
+  return {
+    gameMode: st.gameMode === "poker" ? "poker" : "dice",
+    floor: st.floor,
+    floorName: fInfo ? fInfo.name : `第 ${st.floor} 層`,
+    round: st.round,
+    turn: st.turn,
+    hp: Math.max(1, st.hero ? st.hero.hp : HERO_BASE.hp),
+    maxHp: Math.max(10, st.hero ? st.hero.maxHp : HERO_BASE.hp),
+    erosionPct,
+    skillCount: (st.hero && Array.isArray(st.hero.skills)) ? st.hero.skills.length : 0,
+    hasAccessory: hasAcc,
+    checkpointType: checkpointType === "sanctuary_boss1" ? "sanctuary_boss1" : "round",
+  };
+}
+
+function captureSafeSnapshot(checkpointType = "round", currentDrawnIds = []) {
+  if (!hero) return null;
+  const safeCheckpoint = checkpointType === "sanctuary_boss1" ? "sanctuary_boss1" : "round";
+  const heroEquip = hero.equip || {};
+  const cleanHero = deepCloneJson({
+    hp: Math.max(1, hero.hp),
+    baseMaxHp: typeof hero.baseMaxHp === "number" ? hero.baseMaxHp : hero.maxHp,
+    maxHp: hero.maxHp,
+    shield: 0,
+    skillShield: 0,
+    maxBattleShield: 0,
+    equip: {
+      physWeapon: heroEquip.physWeapon || null,
+      magWeapon: heroEquip.magWeapon || null,
+      armor: heroEquip.armor || null,
+      shield: heroEquip.shield || null,
+      accessory: heroEquip.accessory || null,
+      heroSword: heroEquip.heroSword || null,
+    },
+    skills: Array.isArray(hero.skills) ? hero.skills : [],
+    skillCooldowns: hero.skillCooldowns || {},
+    justReadySkills: {},
+    battleStatBonus: 0,
+    chargeBuffs: [],
+    pendingDesperateBreak: false,
+    turnBuff: {},
+    usedSkillThisTurn: null,
+    trueNameStunActive: false,
+    wordSealCleared: !!hero.wordSealCleared,
+  });
+
+  const cleanState = {
+    gameMode: gameMode === "poker" ? "poker" : "dice",
+    floor: Number.isInteger(floor) ? floor : 1,
+    round: Number.isInteger(round) ? round : 1,
+    turn: Number.isInteger(turn) && turn >= 1 ? turn : 1,
+    floorSkillPageCount: Number.isInteger(floorSkillPageCount) && floorSkillPageCount >= 0 ? floorSkillPageCount : 0,
+    lastCampErosionLine: typeof lastCampErosionLine === "string" ? lastCampErosionLine : "",
+    lastPortalErosionLine: typeof lastPortalErosionLine === "string" ? lastPortalErosionLine : "",
+    lastDrawnCard: deepCloneJson(lastDrawnCard),
+    floorDeck: Array.isArray(floorDeck) ? deepCloneJson(floorDeck) : [],
+    currentDrawnIds: Array.isArray(currentDrawnIds) ? currentDrawnIds.filter(id => typeof id === "string") : [],
+    hero: cleanHero,
+    historyLogs: Array.isArray(historyLogs) ? deepCloneJson(historyLogs.slice(-SAVE_HISTORY_MAX_ITEMS)) : [],
+  };
+
+  return {
+    saveVersion: SAVE_VERSION,
+    gameVersion: GAME_VERSION,
+    savedAt: new Date().toISOString(),
+    checkpointType: safeCheckpoint,
+    summary: buildSaveSummaryFromState(cleanState, safeCheckpoint),
+    state: cleanState,
+  };
+}
+
+function isValidFloorDeckCard(card) {
+  if (!card || typeof card !== "object") return false;
+  if (typeof card.id !== "string" || !card.id) return false;
+  if (typeof card.label !== "string" || !card.label) return false;
+  const validTypes = ["monster", "camp", "accessory_relic", "skill_camp"];
+  if (!validTypes.includes(card.type)) return false;
+  if (card.type === "monster") {
+    if (!card.monster || typeof card.monster !== "object") return false;
+    if (typeof card.monster.name !== "string" || typeof card.monster.hp !== "number" || !Array.isArray(card.monster.items)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function validateAndNormalizeSave(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: "存檔格式錯誤：根節點必須是有效物件。" };
+  }
+  if (raw.saveVersion !== SAVE_VERSION) {
+    return { ok: false, error: `存檔版本不相容（檔案版本：${raw.saveVersion ?? "未知"}，支援版本：${SAVE_VERSION}）。` };
+  }
+  const checkpointType = raw.checkpointType;
+  if (checkpointType !== "round" && checkpointType !== "sanctuary_boss1") {
+    return { ok: false, error: "存檔節點類型無效，無法安全還原。" };
+  }
+  const rawState = raw.state;
+  if (!rawState || typeof rawState !== "object" || Array.isArray(rawState)) {
+    return { ok: false, error: "存檔缺少遊戲狀態資料（state）。" };
+  }
+  if (rawState.gameMode !== "dice" && rawState.gameMode !== "poker") {
+    return { ok: false, error: "存檔的遊戲模式無效（僅支援骰子或撲克模式）。" };
+  }
+  const fl = Number(rawState.floor);
+  const rd = Number(rawState.round);
+  const tn = Number(rawState.turn);
+  if (!Number.isInteger(fl) || fl < 1 || fl > 6) {
+    return { ok: false, error: "存檔樓層數值異常（必須介於 1～6 層）。" };
+  }
+  if (!Number.isInteger(rd) || rd < 1 || rd > ROUNDS_PER_FLOOR) {
+    return { ok: false, error: `存檔回合數值異常（必須介於 1～${ROUNDS_PER_FLOOR} 回合）。` };
+  }
+  if (!Number.isInteger(tn) || tn < 1) {
+    return { ok: false, error: "存檔總回合數值異常。" };
+  }
+  if (checkpointType === "sanctuary_boss1" && fl !== 6) {
+    return { ok: false, error: "文字聖殿節點之樓層數值不符。" };
+  }
+  if (checkpointType === "round" && fl === 6) {
+    return { ok: false, error: "第 6 層存檔節點類型異常。" };
+  }
+
+  const rawHero = rawState.hero;
+  if (!rawHero || typeof rawHero !== "object" || !rawHero.equip || typeof rawHero.equip !== "object") {
+    return { ok: false, error: "存檔缺少勇者或裝備資料。" };
+  }
+
+  // 正規化六槽裝備，並對前代勇者飾品補齊最新資料庫欄位
+  const rawEq = rawHero.equip;
+  const normItemOrNull = (it) => {
+    if (!it || typeof it !== "object" || Array.isArray(it)) return null;
+    const cloned = deepCloneJson(it);
+    ["physAtk", "magAtk", "physDef", "magDef", "shield"].forEach(k => {
+      if (cloned[k] !== undefined && (typeof cloned[k] !== "number" || !Number.isFinite(cloned[k]))) {
+        cloned[k] = 0;
+      }
+    });
+    return cloned;
+  };
+  const normEquip = {
+    physWeapon: normItemOrNull(rawEq.physWeapon),
+    magWeapon: normItemOrNull(rawEq.magWeapon),
+    armor: normItemOrNull(rawEq.armor),
+    shield: normItemOrNull(rawEq.shield),
+    accessory: null,
+    heroSword: null,
+  };
+
+  if (rawEq.accessory && typeof rawEq.accessory === "object") {
+    if (typeof rawEq.accessory.id === "string" && typeof ACCESSORIES !== "undefined" && Array.isArray(ACCESSORIES)) {
+      const latestAcc = ACCESSORIES.find(a => a.id === rawEq.accessory.id);
+      if (latestAcc) {
+        normEquip.accessory = { ...deepCloneJson(latestAcc) };
+      }
+    } else if (rawEq.accessory.isHeroSword) {
+      normEquip.heroSword = { ...deepCloneJson(HERO_SWORD_ITEM), ...deepCloneJson(rawEq.accessory), isHeroSword: true };
+    }
+  }
+  if (rawEq.heroSword && typeof rawEq.heroSword === "object") {
+    const baseSword = typeof HERO_SWORD_ITEM !== "undefined" ? deepCloneJson(HERO_SWORD_ITEM) : { slot: "accessory", name: "勇者之劍", isHeroSword: true };
+    normEquip.heroSword = {
+      ...baseSword,
+      ...deepCloneJson(rawEq.heroSword),
+      isHeroSword: true,
+      atkMult: typeof rawEq.heroSword.atkMult === "number" ? rawEq.heroSword.atkMult : baseSword.atkMult,
+      blocksLeft: Number.isInteger(rawEq.heroSword.blocksLeft) ? Math.max(0, rawEq.heroSword.blocksLeft) : baseSword.blocksLeft,
+    };
+  }
+
+  // 過濾並同步最新 SKILLS 定義（最多 MAX_EQUIPPED_SKILLS 個）
+  const normSkills = [];
+  const seenSkillIds = new Set();
+  if (Array.isArray(rawHero.skills) && typeof SKILLS !== "undefined" && Array.isArray(SKILLS)) {
+    for (const sk of rawHero.skills) {
+      if (!sk || typeof sk.id !== "string" || seenSkillIds.has(sk.id)) continue;
+      const latestSk = SKILLS.find(item => item.id === sk.id);
+      if (latestSk) {
+        seenSkillIds.add(latestSk.id);
+        normSkills.push({ ...deepCloneJson(latestSk) });
+        if (normSkills.length >= MAX_EQUIPPED_SKILLS) break;
+      }
+    }
+  }
+
+  const normCooldowns = {};
+  normSkills.forEach(sk => { normCooldowns[sk.id] = 0; });
+
+  // 重算 baseMaxHp / maxHp（套用殘破懷錶 -10% 規則）並夾緊 hp 於 [1, maxHp]
+  const expectedBaseMax = HERO_BASE.hp + (Math.min(fl, MAX_FLOOR) - 1) * FLOOR_HP_BONUS;
+  const rawBaseMax = Number(rawHero.baseMaxHp);
+  const safeBaseMaxHp = (Number.isFinite(rawBaseMax) && rawBaseMax >= 10) ? Math.floor(rawBaseMax) : expectedBaseMax;
+  const hasBrokenWatch = !!(normEquip.accessory && normEquip.accessory.id === "broken_pocket_watch");
+  const safeMaxHp = hasBrokenWatch ? Math.max(10, Math.floor(safeBaseMaxHp * 0.90)) : safeBaseMaxHp;
+  const rawHp = Number(rawHero.hp);
+  const safeHp = Number.isFinite(rawHp) ? Math.max(1, Math.min(safeMaxHp, Math.floor(rawHp))) : safeMaxHp;
+
+  const normHero = {
+    hp: safeHp,
+    baseMaxHp: safeBaseMaxHp,
+    maxHp: safeMaxHp,
+    shield: 0,
+    skillShield: 0,
+    maxBattleShield: 0,
+    equip: normEquip,
+    skills: normSkills,
+    skillCooldowns: normCooldowns,
+    justReadySkills: {},
+    battleStatBonus: 0,
+    chargeBuffs: [],
+    pendingDesperateBreak: false,
+    turnBuff: {},
+    usedSkillThisTurn: null,
+    trueNameStunActive: false,
+    wordSealCleared: !!rawHero.wordSealCleared,
+  };
+
+  // 檢核 floorDeck，若為探索回合卻空或無效則安全自動重建
+  let normFloorDeck = [];
+  if (Array.isArray(rawState.floorDeck)) {
+    normFloorDeck = rawState.floorDeck.filter(isValidFloorDeckCard).map(deepCloneJson);
+  }
+  if (checkpointType === "round" && fl < 6 && rd < ROUNDS_PER_FLOOR && normFloorDeck.length === 0) {
+    normFloorDeck = buildFloorDeck(fl);
+  }
+
+  // 過濾 currentDrawnIds（確保存在於 normFloorDeck 且最多 2 項）
+  const deckIdSet = new Set(normFloorDeck.map(c => c.id));
+  const normDrawnIds = [];
+  if (checkpointType === "round" && fl < 6 && rd < ROUNDS_PER_FLOOR && Array.isArray(rawState.currentDrawnIds)) {
+    for (const cid of rawState.currentDrawnIds) {
+      if (typeof cid === "string" && deckIdSet.has(cid) && !normDrawnIds.includes(cid)) {
+        normDrawnIds.push(cid);
+        if (normDrawnIds.length >= 2) break;
+      }
+    }
+  }
+
+  // 檢核 historyLogs（最多保留最近 SAVE_HISTORY_MAX_ITEMS 筆）
+  let normHistory = [];
+  if (Array.isArray(rawState.historyLogs)) {
+    normHistory = rawState.historyLogs
+      .filter(entry => entry && typeof entry === "object" && typeof entry.kind === "string")
+      .slice(-SAVE_HISTORY_MAX_ITEMS)
+      .map(deepCloneJson);
+  }
+
+  const normState = {
+    gameMode: rawState.gameMode,
+    floor: fl,
+    round: rd,
+    turn: tn,
+    floorSkillPageCount: Number.isInteger(rawState.floorSkillPageCount) && rawState.floorSkillPageCount >= 0 ? rawState.floorSkillPageCount : 0,
+    lastCampErosionLine: typeof rawState.lastCampErosionLine === "string" ? rawState.lastCampErosionLine : "",
+    lastPortalErosionLine: typeof rawState.lastPortalErosionLine === "string" ? rawState.lastPortalErosionLine : "",
+    lastDrawnCard: (rawState.lastDrawnCard && typeof rawState.lastDrawnCard === "object") ? deepCloneJson(rawState.lastDrawnCard) : null,
+    floorDeck: normFloorDeck,
+    currentDrawnIds: normDrawnIds,
+    hero: normHero,
+    historyLogs: normHistory,
+  };
+
+  const safeSavedAt = (typeof raw.savedAt === "string" && !Number.isNaN(new Date(raw.savedAt).getTime()))
+    ? raw.savedAt
+    : new Date().toISOString();
+
+  const normalizedRecord = {
+    saveVersion: SAVE_VERSION,
+    gameVersion: typeof raw.gameVersion === "string" ? raw.gameVersion : GAME_VERSION,
+    savedAt: safeSavedAt,
+    checkpointType,
+    summary: buildSaveSummaryFromState(normState, checkpointType),
+    state: normState,
+  };
+
+  return { ok: true, record: normalizedRecord };
+}
+
+function getSaveStore() {
+  try {
+    const rawStr = window.localStorage.getItem(SAVE_STORAGE_KEY);
+    saveStorageRestricted = false;
+    if (!rawStr) {
+      memorySaveStore = createEmptySaveStore();
+      return deepCloneJson(memorySaveStore);
+    }
+    const parsed = JSON.parse(rawStr);
+    const store = createEmptySaveStore();
+    if (parsed && typeof parsed === "object") {
+      if (parsed.auto) {
+        const res = validateAndNormalizeSave(parsed.auto);
+        if (res.ok) store.auto = res.record;
+      }
+      if (Array.isArray(parsed.slots)) {
+        for (let i = 0; i < SAVE_MANUAL_SLOT_COUNT; i++) {
+          if (parsed.slots[i]) {
+            const res = validateAndNormalizeSave(parsed.slots[i]);
+            if (res.ok) store.slots[i] = res.record;
+          }
+        }
+      }
+    }
+    memorySaveStore = deepCloneJson(store);
+    return store;
+  } catch (e) {
+    saveStorageRestricted = true;
+    return deepCloneJson(memorySaveStore) || createEmptySaveStore();
+  }
+}
+
+function persistSaveStore(store) {
+  const safeStore = {
+    auto: store && store.auto ? store.auto : null,
+    slots: [0, 1, 2].map(i => (store && Array.isArray(store.slots) && store.slots[i]) ? store.slots[i] : null),
+  };
+  memorySaveStore = deepCloneJson(safeStore);
+  try {
+    window.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(safeStore));
+    saveStorageRestricted = false;
+    return true;
+  } catch (e) {
+    saveStorageRestricted = true;
+    return false;
+  }
+}
+
+function writeAutoSave(record) {
+  if (!record) return false;
+  const validated = validateAndNormalizeSave(record);
+  if (!validated.ok) return false;
+  const store = getSaveStore();
+  store.auto = validated.record;
+  const ok = persistSaveStore(store);
+  refreshTitleContinueButton();
+  return ok;
+}
+
+function clearAutoSave() {
+  const store = getSaveStore();
+  if (store.auto !== null) {
+    store.auto = null;
+    persistSaveStore(store);
+  }
+  refreshTitleContinueButton();
+}
+
+function saveCurrentToSlot(slotIdx) {
+  if (!Number.isInteger(slotIdx) || slotIdx < 0 || slotIdx >= SAVE_MANUAL_SLOT_COUNT) {
+    return { ok: false, error: "無效的存檔槽位。" };
+  }
+  if (!latestSafeSnapshot) {
+    return { ok: false, error: "目前尚無可供儲存的安全回合節點。" };
+  }
+  const recordToSave = deepCloneJson(latestSafeSnapshot);
+  recordToSave.savedAt = new Date().toISOString();
+  const validated = validateAndNormalizeSave(recordToSave);
+  if (!validated.ok) {
+    return { ok: false, error: validated.error };
+  }
+  const store = getSaveStore();
+  store.slots[slotIdx] = validated.record;
+  const persisted = persistSaveStore(store);
+  refreshTitleContinueButton();
+  return {
+    ok: true,
+    persisted,
+    record: validated.record,
+  };
+}
+
+function deleteSaveSlot(slotIdx) {
+  if (!Number.isInteger(slotIdx) || slotIdx < 0 || slotIdx >= SAVE_MANUAL_SLOT_COUNT) {
+    return { ok: false, error: "無效的存檔槽位。" };
+  }
+  const store = getSaveStore();
+  store.slots[slotIdx] = null;
+  persistSaveStore(store);
+  refreshTitleContinueButton();
+  return { ok: true };
+}
+
+function getLatestSaveEntry() {
+  const store = getSaveStore();
+  if (store.auto) {
+    return { slotKey: "auto", record: store.auto };
+  }
+  let best = null;
+  let bestTime = -1;
+  store.slots.forEach((rec, idx) => {
+    if (!rec) return;
+    const t = new Date(rec.savedAt).getTime();
+    const score = Number.isNaN(t) ? 0 : t;
+    if (score >= bestTime) {
+      bestTime = score;
+      best = { slotKey: idx, record: rec };
+    }
+  });
+  return best;
+}
+
+function refreshTitleContinueButton() {
+  if (!$btnContinue) return;
+  const latest = getLatestSaveEntry();
+  if (!latest || !latest.record || !latest.record.summary) {
+    $btnContinue.classList.add("hidden");
+    $btnContinue.textContent = "";
+    return;
+  }
+  const sum = latest.record.summary;
+  const modeLabel = sum.gameMode === "poker" ? "撲克模式" : "骰子模式";
+  const stageLabel = (latest.record.checkpointType === "sanctuary_boss1" || sum.floor === 6)
+    ? "第 6 層・文字聖殿"
+    : `第 ${sum.floor} 層・第 ${sum.round} 回合`;
+  $btnContinue.innerHTML = `<span class="continue-main">繼續冒險</span><span class="continue-sub">${escapeHtml(stageLabel)}・${escapeHtml(modeLabel)}</span>`;
+  $btnContinue.classList.remove("hidden");
+}
+
+function loadFromSaveRecord(rawRecord) {
+  const validated = validateAndNormalizeSave(rawRecord);
+  if (!validated.ok) {
+    showSaveToast(validated.error || "讀檔失敗：存檔格式異常。", true);
+    return false;
+  }
+  if (transitioning) return false;
+
+  const record = validated.record;
+  const st = record.state;
+
+  const applyRestoredState = () => {
+    closeHistoryModal();
+    closeTesterModal();
+    closeSkillChoiceModal();
+    closeAccessoryChoiceModal();
+    closeSaveModal();
+
+    runSessionId++;
+    isBattleDrawerActive = false;
+    if ($battleIntroOverlay) $battleIntroOverlay.classList.remove("active");
+    if ($battleDrawer) $battleDrawer.classList.remove("open");
+    if ($battleLog) $battleLog.innerHTML = "";
+    if ($log) $log.innerHTML = "";
+    setChoices([]);
+
+    enemy = null;
+    gameOver = false;
+    equipExpanded = false;
+    skillExpanded = false;
+    lastRenderedBuffKeys = new Set();
+    lastEnemyHp = null;
+    lastEnemyShield = null;
+    lastRenderedEnemyRef = null;
+    if ($dialogueStage) {
+      $dialogueStage.classList.remove("crystal-wall-active", "charge-dmg-reduce-active");
+    }
+    if ($status) {
+      $status.classList.remove("status-dmg-reduce-active", "status-dmg-reduce-hit");
+    }
+
+    gameMode = st.gameMode;
+    floor = st.floor;
+    round = st.round;
+    turn = st.turn;
+    floorSkillPageCount = st.floorSkillPageCount;
+    lastCampErosionLine = st.lastCampErosionLine;
+    lastPortalErosionLine = st.lastPortalErosionLine;
+    lastDrawnCard = deepCloneJson(st.lastDrawnCard);
+    floorDeck = deepCloneJson(st.floorDeck);
+    hero = deepCloneJson(st.hero);
+    recalcHeroMaxHp();
+    hero.hp = Math.max(1, Math.min(hero.maxHp, hero.hp));
+    lastHeroHp = hero.hp;
+    lastHeroShield = calcStats(HERO_BASE, hero.equip, true).shield;
+    historyLogs = deepCloneJson(st.historyLogs);
+    ensureDialogueShieldFxLayer();
+
+    const fInfo = getFloorInfo(floor);
+    if (window.AnimStage && typeof window.AnimStage.resetStage === "function") {
+      window.AnimStage.resetStage(floor, fInfo.name, countTextEquipPieces(hero.equip));
+    }
+    currentEndgameBgStage = "";
+    updateEndgameStageBackground(false);
+
+    const modeName = gameMode === "poker" ? "撲克模式" : "骰子模式";
+    if (record.checkpointType === "sanctuary_boss1") {
+      isAtSafeCheckpoint = true;
+      latestSafeSnapshot = deepCloneJson(record);
+      renderStatus();
+      log(`【讀取存檔】已還原至第 6 層【${fInfo.name}】王座前（${modeName}），文字魔王正靜候你的挑戰。`, "big");
+      setChoices([
+        {
+          label: typeof BOSS_ENGAGE_BTN_TEXT !== "undefined" ? BOSS_ENGAGE_BTN_TEXT : "【魔王】迎戰！",
+          action: () => {
+            isAtSafeCheckpoint = false;
+            turn++;
+            startBattle(BOSS);
+          },
+        },
+      ]);
+    } else {
+      log(`【讀取存檔】已還原至第 ${floor} 層【${fInfo.name}】第 ${round} / ${ROUNDS_PER_FLOOR} 回合（${modeName}）。`, "hit");
+      presentRound(st.currentDrawnIds, true);
+    }
+  };
+
+  if ($game && $game.classList.contains("hidden")) {
+    closeSaveModal();
+    showScreen($game, () => {
+      resetTitleMenu();
+      applyRestoredState();
+    });
+  } else {
+    applyRestoredState();
+  }
+  return true;
+}
+
+function loadSaveSlot(slotKey) {
+  const store = getSaveStore();
+  let rec = null;
+  if (slotKey === "auto") {
+    rec = store.auto;
+  } else if (Number.isInteger(slotKey) && slotKey >= 0 && slotKey < SAVE_MANUAL_SLOT_COUNT) {
+    rec = store.slots[slotKey];
+  }
+  if (!rec) {
+    showSaveToast("該存檔槽位目前為空，無法讀取。", true);
+    return false;
+  }
+  return loadFromSaveRecord(rec);
+}
+
+function loadLatestSave() {
+  const latest = getLatestSaveEntry();
+  if (!latest || !latest.record) return false;
+  return loadFromSaveRecord(latest.record);
+}
+
+function exportRecordJson(record, slotTag = "save") {
+  const validated = validateAndNormalizeSave(record);
+  if (!validated.ok) {
+    showSaveToast(validated.error || "無法匯出無效存檔。", true);
+    return false;
+  }
+  try {
+    const rec = validated.record;
+    const sum = rec.summary;
+    const stamp = formatSaveFilenameStamp(rec.savedAt);
+    const filename = `勇者與魔王_${slotTag}_F${sum.floor}R${sum.round}_${stamp}.json`;
+    const jsonText = JSON.stringify(rec, null, 2);
+    const blob = new Blob([jsonText], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => { URL.revokeObjectURL(url); }, 2000);
+    showSaveToast(`已匯出存檔檔案：${filename}`, false);
+    return true;
+  } catch (e) {
+    showSaveToast("匯出存檔檔案時發生錯誤，請稍後再試。", true);
+    return false;
+  }
+}
+
+function exportCurrentJson() {
+  if (!latestSafeSnapshot) {
+    showSaveToast("目前沒有可匯出的安全進度。", true);
+    return false;
+  }
+  return exportRecordJson(latestSafeSnapshot, "目前進度");
+}
+
+function importFromJsonString(jsonStr, options = {}) {
+  const autoLoad = options.autoLoad !== false;
+  if (typeof jsonStr !== "string" || !jsonStr.trim()) {
+    const err = "匯入失敗：檔案內容為空。";
+    showSaveToast(err, true);
+    return { ok: false, error: err };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonStr);
+  } catch (e) {
+    const err = "匯入失敗：檔案不是有效的 JSON 格式。";
+    showSaveToast(err, true);
+    return { ok: false, error: err };
+  }
+  const validated = validateAndNormalizeSave(parsed);
+  if (!validated.ok) {
+    const err = `匯入失敗：${validated.error}`;
+    showSaveToast(err, true);
+    return { ok: false, error: err };
+  }
+  writeAutoSave(validated.record);
+  if (autoLoad) {
+    loadFromSaveRecord(validated.record);
+  } else {
+    renderSaveModal();
+    showSaveToast("存檔已驗證並匯入至自動存檔！", false);
+  }
+  return { ok: true, record: validated.record };
+}
+
+function clearPendingSaveConfirm() {
+  if (pendingSaveConfirm && pendingSaveConfirm.timerId) {
+    clearTimeout(pendingSaveConfirm.timerId);
+  }
+  pendingSaveConfirm = null;
+}
+
+function armSaveConfirm(confirmKey) {
+  clearPendingSaveConfirm();
+  const timerId = setTimeout(() => {
+    pendingSaveConfirm = null;
+    if ($saveModal && !$saveModal.classList.contains("hidden")) {
+      renderSaveModal();
+    }
+  }, 3500);
+  pendingSaveConfirm = { key: confirmKey, timerId };
+  renderSaveModal();
+}
+
+function showSaveToast(message, isError = false) {
+  if (!$saveModalToast) return;
+  if (saveToastTimer) clearTimeout(saveToastTimer);
+  $saveModalToast.textContent = message;
+  $saveModalToast.classList.toggle("is-error", !!isError);
+  $saveModalToast.classList.remove("hidden");
+  saveToastTimer = setTimeout(() => {
+    if ($saveModalToast) $saveModalToast.classList.add("hidden");
+  }, 4200);
+}
+
+function buildSaveCardMetaHtml(record) {
+  const sum = record.summary;
+  const modeLabel = sum.gameMode === "poker" ? "撲克模式" : "骰子模式";
+  const stageStr = (record.checkpointType === "sanctuary_boss1" || sum.floor === 6)
+    ? `第 6 層【${sum.floorName}】王座前`
+    : `第 ${sum.floor} 層【${sum.floorName}】・第 ${sum.round} / ${ROUNDS_PER_FLOOR} 回合`;
+  const accStr = sum.hasAccessory ? "有" : "無";
+  return `
+    <div class="save-slot-meta">
+      <span>📍 ${escapeHtml(stageStr)}</span>
+      <span>🎲 ${escapeHtml(modeLabel)}</span>
+      <span>❤️ 生命 ${sum.hp}/${sum.maxHp}</span>
+      <span>🖋 侵蝕 ${sum.erosionPct}%</span>
+      <span>⚡ 技能 ${sum.skillCount}/${MAX_EQUIPPED_SKILLS}</span>
+      <span>💍 飾品 ${accStr}</span>
+    </div>`;
+}
+
+function renderSaveModal() {
+  if (!$saveSlotsContainer) return;
+  const store = getSaveStore();
+  const inGame = (saveModalContext === "game");
+  const canSaveHere = inGame && !!latestSafeSnapshot && !gameOver;
+
+  // 頂部狀態提示（無痕／受限環境 ＋ 戰鬥／事件中安全節點提示）
+  if ($saveModalNotice) {
+    const notices = [];
+    let isWarn = false;
+    if (saveStorageRestricted) {
+      notices.push("⚠️ 瀏覽器目前限制本機存檔，建議使用下方「匯出／匯入 .json」保存進度。");
+      isWarn = true;
+    }
+    if (inGame && !isAtSafeCheckpoint && latestSafeSnapshot && !gameOver) {
+      notices.push("⚔️ 目前處於戰鬥或事件中：手動存檔將保存本回合開始前的安全節點，戰鬥／事件結束後會自動更新。");
+    } else if (inGame && !latestSafeSnapshot) {
+      notices.push("ℹ️ 本局已結束或尚未進入安全回合節點，目前僅提供讀檔或匯入存檔。");
+    }
+    if (notices.length > 0) {
+      $saveModalNotice.innerHTML = notices.map(t => `<div>${escapeHtml(t)}</div>`).join("");
+      $saveModalNotice.classList.toggle("is-warn", isWarn);
+      $saveModalNotice.classList.remove("hidden");
+    } else {
+      $saveModalNotice.textContent = "";
+      $saveModalNotice.classList.add("hidden");
+    }
+  }
+
+  let html = "";
+
+  // 1. 自動存檔卡片
+  const autoRec = store.auto;
+  html += `
+    <div class="save-slot-card is-auto${autoRec ? " has-data" : ""}">
+      <div class="save-slot-top">
+        <span class="save-slot-title">⭐ 自動存檔（每回合自動更新）</span>
+        <span class="save-slot-time">${autoRec ? escapeHtml(formatSaveTimestamp(autoRec.savedAt)) : "尚無紀錄"}</span>
+      </div>
+      ${autoRec ? buildSaveCardMetaHtml(autoRec) : '<div class="save-slot-empty">目前沒有自動存檔紀錄。</div>'}
+      <div class="save-slot-actions">
+        <button type="button" class="save-act-btn btn-load" data-save-action="load-auto"${autoRec ? "" : " disabled"}>讀取</button>
+        <button type="button" class="save-act-btn btn-export" data-save-action="export-auto"${autoRec ? "" : " disabled"}>匯出 .json</button>
+      </div>
+    </div>`;
+
+  // 2. 手動存檔槽位 1～3
+  for (let i = 0; i < SAVE_MANUAL_SLOT_COUNT; i++) {
+    const rec = store.slots[i];
+    const saveKey = `overwrite-${i}`;
+    const delKey = `delete-${i}`;
+    const isConfirmingSave = !!(pendingSaveConfirm && pendingSaveConfirm.key === saveKey);
+    const isConfirmingDel = !!(pendingSaveConfirm && pendingSaveConfirm.key === delKey);
+    const saveBtnLabel = isConfirmingSave ? "確認覆蓋？" : (rec ? "覆蓋儲存" : "儲存至此槽");
+    const delBtnLabel = isConfirmingDel ? "確認刪除？" : "刪除";
+
+    html += `
+      <div class="save-slot-card${rec ? " has-data" : ""}">
+        <div class="save-slot-top">
+          <span class="save-slot-title">📌 手動存檔槽 ${i + 1}</span>
+          <span class="save-slot-time">${rec ? escapeHtml(formatSaveTimestamp(rec.savedAt)) : "空槽位"}</span>
+        </div>
+        ${rec ? buildSaveCardMetaHtml(rec) : '<div class="save-slot-empty">尚無存檔資料（點擊「儲存至此槽」可保留當前安全節點）。</div>'}
+        <div class="save-slot-actions">
+          ${inGame ? `<button type="button" class="save-act-btn btn-save${isConfirmingSave ? " is-confirming" : ""}" data-save-action="save-slot" data-slot-idx="${i}"${canSaveHere ? "" : " disabled"}>${saveBtnLabel}</button>` : ""}
+          <button type="button" class="save-act-btn btn-load" data-save-action="load-slot" data-slot-idx="${i}"${rec ? "" : " disabled"}>讀取</button>
+          <button type="button" class="save-act-btn btn-export" data-save-action="export-slot" data-slot-idx="${i}"${rec ? "" : " disabled"}>匯出 .json</button>
+          <button type="button" class="save-act-btn btn-delete${isConfirmingDel ? " is-confirming" : ""}" data-save-action="delete-slot" data-slot-idx="${i}"${rec ? "" : " disabled"}>${delBtnLabel}</button>
+        </div>
+      </div>`;
+  }
+
+  $saveSlotsContainer.innerHTML = html;
+
+  // 綁定卡片內按鈕事件
+  $saveSlotsContainer.querySelectorAll("button[data-save-action]").forEach(btn => {
+    btn.onclick = () => {
+      const action = btn.dataset.saveAction;
+      const idx = parseInt(btn.dataset.slotIdx, 10);
+      if (action === "load-auto") {
+        clearPendingSaveConfirm();
+        loadSaveSlot("auto");
+      } else if (action === "export-auto") {
+        clearPendingSaveConfirm();
+        const curStore = getSaveStore();
+        if (curStore.auto) exportRecordJson(curStore.auto, "自動存檔");
+      } else if (action === "save-slot") {
+        const curStore = getSaveStore();
+        const hasExisting = !!(curStore.slots[idx]);
+        const confirmKey = `overwrite-${idx}`;
+        if (hasExisting && (!pendingSaveConfirm || pendingSaveConfirm.key !== confirmKey)) {
+          armSaveConfirm(confirmKey);
+          return;
+        }
+        clearPendingSaveConfirm();
+        const res = saveCurrentToSlot(idx);
+        if (res.ok) {
+          renderSaveModal();
+          const msg = res.persisted
+            ? `已成功儲存至「手動存檔槽 ${idx + 1}」！`
+            : `已暫存至「手動存檔槽 ${idx + 1}」（瀏覽器限制本機儲存，建議同步匯出 .json）。`;
+          showSaveToast(msg, false);
+        } else {
+          showSaveToast(res.error || "儲存失敗。", true);
+        }
+      } else if (action === "load-slot") {
+        clearPendingSaveConfirm();
+        loadSaveSlot(idx);
+      } else if (action === "export-slot") {
+        clearPendingSaveConfirm();
+        const curStore = getSaveStore();
+        if (curStore.slots[idx]) exportRecordJson(curStore.slots[idx], `槽位${idx + 1}`);
+      } else if (action === "delete-slot") {
+        const confirmKey = `delete-${idx}`;
+        if (!pendingSaveConfirm || pendingSaveConfirm.key !== confirmKey) {
+          armSaveConfirm(confirmKey);
+          return;
+        }
+        clearPendingSaveConfirm();
+        deleteSaveSlot(idx);
+        renderSaveModal();
+        showSaveToast(`已刪除「手動存檔槽 ${idx + 1}」。`, false);
+      }
+    };
+  });
+
+  // 底部工具列：標題模式隱藏「匯出目前進度」與「返回標題畫面」
+  if ($btnSaveExportCurrent) {
+    $btnSaveExportCurrent.classList.toggle("hidden", !canSaveHere);
+  }
+  if ($btnSaveGoTitle) {
+    $btnSaveGoTitle.classList.toggle("hidden", !inGame);
+    const isConfirmTitle = !!(pendingSaveConfirm && pendingSaveConfirm.key === "go-title");
+    $btnSaveGoTitle.classList.toggle("is-confirming", isConfirmTitle);
+    $btnSaveGoTitle.textContent = isConfirmTitle ? "確認返回標題？（安全進度已自動保留）" : "🏠 返回標題畫面";
+  }
+}
+
+function openSaveModal(context = "game") {
+  if (!$saveModal) return;
+  saveModalContext = (context === "title") ? "title" : "game";
+  clearPendingSaveConfirm();
+  if ($saveModalToast) $saveModalToast.classList.add("hidden");
+  renderSaveModal();
+  $saveModal.classList.remove("hidden");
+}
+
+function closeSaveModal() {
+  clearPendingSaveConfirm();
+  if ($saveModal) $saveModal.classList.add("hidden");
+}
+
+if ($btnCloseSave) {
+  $btnCloseSave.onclick = closeSaveModal;
+}
+if ($saveModal) {
+  $saveModal.addEventListener("click", e => {
+    if (e.target === $saveModal) closeSaveModal();
+  });
+}
+if ($btnSaveImport && $saveImportInput) {
+  $btnSaveImport.onclick = () => {
+    clearPendingSaveConfirm();
+    $saveImportInput.value = "";
+    $saveImportInput.click();
+  };
+  $saveImportInput.addEventListener("change", e => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      importFromJsonString(String(reader.result || ""), { autoLoad: true });
+    };
+    reader.onerror = () => {
+      showSaveToast("讀取本機存檔檔案失敗，請確認檔案可正常存取。", true);
+    };
+    reader.readAsText(file, "utf-8");
+    $saveImportInput.value = "";
+  });
+}
+if ($btnSaveExportCurrent) {
+  $btnSaveExportCurrent.onclick = () => {
+    clearPendingSaveConfirm();
+    exportCurrentJson();
+  };
+}
+if ($btnSaveGoTitle) {
+  $btnSaveGoTitle.onclick = () => {
+    const confirmKey = "go-title";
+    if (!pendingSaveConfirm || pendingSaveConfirm.key !== confirmKey) {
+      armSaveConfirm(confirmKey);
+      return;
+    }
+    clearPendingSaveConfirm();
+    if (latestSafeSnapshot && !gameOver) {
+      writeAutoSave(latestSafeSnapshot);
+    }
+    runSessionId++;
+    isBattleDrawerActive = false;
+    if ($battleIntroOverlay) $battleIntroOverlay.classList.remove("active");
+    if ($battleDrawer) $battleDrawer.classList.remove("open");
+    enemy = null;
+    closeSaveModal();
+    goTitle();
+  };
+}
+if ($btnContinue) {
+  $btnContinue.onclick = () => {
+    loadLatestSave();
+  };
+}
+if ($btnTitleSaves) {
+  $btnTitleSaves.onclick = () => openSaveModal("title");
+}
+
+// 初始化標題畫面「繼續冒險」按鈕狀態，並掛載公開 API 供測試與待辦 #23 離線下載整合
+refreshTitleContinueButton();
+window.SaveSystem = {
+  getStore: getSaveStore,
+  saveToSlot: saveCurrentToSlot,
+  loadSlot: loadSaveSlot,
+  loadLatest: loadLatestSave,
+  deleteSlot: deleteSaveSlot,
+  clearAutoSave,
+  exportRecordJson,
+  exportCurrentJson,
+  importFromJsonString,
+  openModal: openSaveModal,
+  closeModal: closeSaveModal,
+  refreshTitleContinueButton,
+};
+
+/* =========================================================
+   待辦 #23 新增：方案 2B — 一鍵下載單檔離線版 ＋ PWA 離線安裝與自動更新（gemini_v3）
+   ========================================================= */
+const OFFLINE_FILENAME = "勇者與魔王_v3_離線版.html";
+const $btnInstallPwa = document.getElementById("btn-install-pwa");
+const $btnDownloadOffline = document.getElementById("btn-download-offline");
+const $titleToast = document.getElementById("title-toast");
+const $pwaUpdateBanner = document.getElementById("pwa-update-banner");
+const $btnPwaApplyUpdate = document.getElementById("btn-pwa-apply-update");
+const $btnPwaDismissUpdate = document.getElementById("btn-pwa-dismiss-update");
+
+let titleToastTimer = null;
+let isDownloadingOffline = false;
+let deferredInstallPrompt = null;
+let swRegistrationRef = null;
+let pendingWaitingWorker = null;
+let swControllerReloading = false;
+
+function showTitleToast(message, variant = "info", durationMs = 6000) {
+  if (!$titleToast) return;
+  if (titleToastTimer) clearTimeout(titleToastTimer);
+  $titleToast.textContent = message;
+  $titleToast.classList.remove("hidden", "is-ok", "is-error");
+  if (variant === "ok") $titleToast.classList.add("is-ok");
+  else if (variant === "error") $titleToast.classList.add("is-error");
+  if (durationMs > 0) {
+    titleToastTimer = setTimeout(() => {
+      if ($titleToast) $titleToast.classList.add("hidden");
+    }, durationMs);
+  }
+}
+
+function isSingleFileRuntime() {
+  return !document.querySelector('script[src="game.js"]') && !document.querySelector('link[href="style.css"]');
+}
+
+function isStandalonePwaMode() {
+  try {
+    return (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches)
+      || window.navigator.standalone === true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function isIosSafariBrowser() {
+  const ua = navigator.userAgent || "";
+  const isIos = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isSafari = /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS/i.test(ua);
+  return isIos && isSafari;
+}
+
+function isPwaOriginSupported() {
+  const proto = window.location.protocol;
+  const host = window.location.hostname;
+  return proto === "https:" || host === "localhost" || host === "127.0.0.1";
+}
+
+async function buildCleanOfflineHtml() {
+  // 情況 A：單一檔案版運行時 — 深層複製目前 documentElement 並徹底淨化執行期髒狀態
+  if (isSingleFileRuntime()) {
+    try {
+      const clone = document.documentElement.cloneNode(true);
+      clone.removeAttribute("style");
+
+      // 清除外部 PWA 連結（單檔離線版無外部依賴）
+      clone.querySelectorAll('link[rel="manifest"], link[rel="icon"], link[rel="apple-touch-icon"]').forEach(el => el.remove());
+
+      // 移除動態產生之覆蓋層與彈窗
+      ["skill-choice-modal", "accessory-choice-modal", "endgame-bg-fx"].forEach(id => {
+        const el = clone.querySelector("#" + id);
+        if (el) el.remove();
+      });
+      clone.querySelectorAll(".rage-crimson-flash-overlay, .fx-flying-dot, .skill-energy-ripple, .float-plus-badge, .falling-garbled-char").forEach(el => el.remove());
+
+      const bodyEl = clone.querySelector("body");
+      if (bodyEl) {
+        bodyEl.className = "";
+        bodyEl.removeAttribute("style");
+      }
+
+      // 恢復標題畫面與主選單至乾淨初始狀態
+      const titleEl = clone.querySelector("#title-screen");
+      if (titleEl) {
+        titleEl.classList.remove("hidden", "enter");
+      }
+      const titleMainMenu = clone.querySelector("#title-main-menu");
+      if (titleMainMenu) titleMainMenu.classList.remove("hidden");
+      const titleModeMenu = clone.querySelector("#title-mode-menu");
+      if (titleModeMenu) titleModeMenu.classList.add("hidden");
+
+      const hideIds = [
+        "intro-screen", "compendium-screen", "game",
+        "save-modal", "history-modal", "tester-modal",
+        "equip-anim-overlay", "text-fade-overlay", "skill-acquire-overlay",
+        "btn-continue", "btn-install-pwa", "title-toast", "pwa-update-banner",
+      ];
+      hideIds.forEach(id => {
+        const el = clone.querySelector("#" + id);
+        if (el) {
+          el.classList.add("hidden");
+          el.classList.remove("enter", "show", "animating", "card-in", "with-scanline", "is-ok", "is-error");
+        }
+      });
+
+      const continueBtn = clone.querySelector("#btn-continue");
+      if (continueBtn) continueBtn.textContent = "";
+      const toastEl = clone.querySelector("#title-toast");
+      if (toastEl) toastEl.textContent = "";
+      const dlBtn = clone.querySelector("#btn-download-offline");
+      if (dlBtn) dlBtn.removeAttribute("disabled");
+
+      const clearIds = [
+        "status", "log", "battle-log", "choices",
+        "history-content", "tester-floor-list", "save-slots-container",
+        "fx-flight-layer", "title-logo", "title-sub", "intro-box", "compendium-box",
+        "battle-drawer-title",
+      ];
+      clearIds.forEach(id => {
+        const el = clone.querySelector("#" + id);
+        if (el) {
+          el.innerHTML = "";
+          el.removeAttribute("style");
+        }
+      });
+
+      const enemyPanelEl = clone.querySelector("#enemy-panel");
+      if (enemyPanelEl) {
+        enemyPanelEl.className = "hidden";
+        enemyPanelEl.removeAttribute("style");
+        enemyPanelEl.innerHTML = '<div class="enemy-panel-slash" aria-hidden="true"></div>';
+      }
+
+      const dialogueStageEl = clone.querySelector("#dialogue-stage");
+      if (dialogueStageEl) {
+        dialogueStageEl.className = "";
+        dialogueStageEl.removeAttribute("style");
+        const fxLayer = dialogueStageEl.querySelector("#dialogue-fx-layer");
+        if (fxLayer) fxLayer.remove();
+      }
+
+      const battleDrawerEl = clone.querySelector("#battle-drawer");
+      if (battleDrawerEl) battleDrawerEl.classList.remove("open");
+      const battleIntroEl = clone.querySelector("#battle-intro-overlay");
+      if (battleIntroEl) battleIntroEl.classList.remove("active");
+      const fadeEl = clone.querySelector("#fade");
+      if (fadeEl) fadeEl.classList.remove("on");
+      const storyEl = clone.querySelector("#story");
+      if (storyEl) {
+        storyEl.classList.remove("show");
+        storyEl.removeAttribute("style");
+        const stText = storyEl.querySelector(".text");
+        if (stText) {
+          stText.innerHTML = "";
+          stText.removeAttribute("style");
+        }
+      }
+      const diceEl = clone.querySelector("#dice");
+      if (diceEl) diceEl.classList.remove("show");
+      const pokerEl = clone.querySelector("#poker-draw");
+      if (pokerEl) {
+        pokerEl.classList.remove("show");
+        pokerEl.querySelectorAll(".deck-card, .drawn-face.back, .drawn-face.front").forEach(el => {
+          el.innerHTML = "";
+        });
+      }
+      const animWrap = clone.querySelector("#anim-stage-wrap");
+      if (animWrap) animWrap.classList.remove("collapsed");
+      const animLabel = clone.querySelector("#anim-stage-label");
+      if (animLabel) animLabel.textContent = "第 1 層【殘墨林徑】｜探索中｜勇者侵蝕 0%";
+
+      // 檢核魔王 Base64 圖片完整存在
+      const bossImg = clone.querySelector("#boss-appear img");
+      const bossSrc = bossImg ? (bossImg.getAttribute("src") || "") : "";
+      if (!bossSrc.startsWith("data:image/webp;base64,") || bossSrc.length < 20000) {
+        return { ok: false, error: "封裝檢核失敗：未偵測到完整的內嵌圖片資源。" };
+      }
+
+      const html = "<!DOCTYPE html>\n" + clone.outerHTML;
+      return { ok: true, html, filename: OFFLINE_FILENAME };
+    } catch (e) {
+      return { ok: false, error: "封裝單檔離線版時發生異常，請稍後再試。" };
+    }
+  }
+
+  // 情況 C：多檔版且 file: 協定（瀏覽器基於安全政策阻擋跨檔 fetch）
+  if (window.location.protocol === "file:") {
+    return {
+      ok: false,
+      error: "目前為本機多檔模式（瀏覽器限制跨檔讀取）：請直接開啟或分享同資料夾內的「index_單一檔案版.html」即可完整離線遊玩！",
+    };
+  }
+
+  // 情況 B：多檔版且 http: / https:（例如 GitHub Pages 或本機伺服器）— 並行抓取 7 檔並組裝乾淨單檔 HTML
+  const assetUrls = [
+    "./index.html",
+    "./style.css",
+    "./config.js",
+    "./data.js",
+    "./sprites_v2.js",
+    "./anim_stage.js",
+    "./game.js",
+  ];
+  try {
+    const texts = await Promise.all(
+      assetUrls.map(async (url) => {
+        const res = await fetch(url, { cache: "no-cache" });
+        if (!res.ok) throw new Error(`無法載入 ${url}（HTTP ${res.status}）`);
+        return await res.text();
+      })
+    );
+    const [rawIndex, rawCss, rawConfig, rawData, rawSprites, rawAnim, rawGame] = texts;
+
+    const styleCloseTag = "</sty" + "le>";
+    const scriptCloseTag = "</scr" + "ipt>";
+
+    let merged = rawIndex.replace(/<!--\s*PWA_EXTERNAL_LINKS_START\s*-->[\s\S]*?<!--\s*PWA_EXTERNAL_LINKS_END\s*-->\s*/g, "");
+    merged = merged.replace(/<link\s+rel="stylesheet"\s+href="style\.css"\s*\/?>/i, () => `<style>\n${rawCss}\n${styleCloseTag}`);
+
+    const scriptPairs = [
+      ["config.js", rawConfig],
+      ["data.js", rawData],
+      ["sprites_v2.js", rawSprites],
+      ["anim_stage.js", rawAnim],
+      ["game.js", rawGame],
+    ];
+    for (const [srcName, code] of scriptPairs) {
+      const re = new RegExp(`<script\\s+src="${srcName.replace(".", "\\.")}"\\s*><\\/scr` + `ipt>`, "i");
+      if (!re.test(merged)) {
+        return { ok: false, error: `封裝失敗：找不到腳本載入標籤 ${srcName}。` };
+      }
+      merged = merged.replace(re, () => `<script>\n${code}\n${scriptCloseTag}`);
+    }
+
+    if (!merged.includes("data:image/webp;base64,")) {
+      return { ok: false, error: "封裝檢核失敗：未偵測到內嵌魔王圖片資源。" };
+    }
+
+    return { ok: true, html: merged, filename: OFFLINE_FILENAME };
+  } catch (e) {
+    return {
+      ok: false,
+      error: `封裝離線單檔版失敗（${e && e.message ? e.message : "網路連線異常"}），請確認連線後再試。`,
+    };
+  }
+}
+
+async function downloadOfflineSingleFile() {
+  if (isDownloadingOffline) return { ok: false, error: "正在打包下載中，請稍候。" };
+  isDownloadingOffline = true;
+  if ($btnDownloadOffline) $btnDownloadOffline.disabled = true;
+  showTitleToast("⏳ 正在封裝離線單檔版（v3），請稍候……", "info", 0);
+
+  try {
+    const res = await buildCleanOfflineHtml();
+    if (!res.ok) {
+      showTitleToast(`⚠️ ${res.error}`, "error", 9000);
+      return res;
+    }
+    const blob = new Blob([res.html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = res.filename || OFFLINE_FILENAME;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => { URL.revokeObjectURL(url); }, 3000);
+    showTitleToast(
+      `✅ 已開始下載「${res.filename || OFFLINE_FILENAME}」！雙擊檔案即可完全離線遊玩；若要跨裝置延續進度，可透過「存檔管理 → 匯出 .json」。`,
+      "ok",
+      8500
+    );
+    return { ok: true, filename: res.filename || OFFLINE_FILENAME };
+  } catch (e) {
+    const err = "觸發下載離線單檔版時發生異常，請稍後再試。";
+    showTitleToast(`⚠️ ${err}`, "error", 7000);
+    return { ok: false, error: err };
+  } finally {
+    isDownloadingOffline = false;
+    if ($btnDownloadOffline) $btnDownloadOffline.disabled = false;
+  }
+}
+
+function showPwaUpdateBanner(waitingWorker) {
+  pendingWaitingWorker = waitingWorker || pendingWaitingWorker;
+  if ($pwaUpdateBanner && pendingWaitingWorker) {
+    $pwaUpdateBanner.classList.remove("hidden");
+  }
+}
+
+function hidePwaUpdateBanner() {
+  if ($pwaUpdateBanner) $pwaUpdateBanner.classList.add("hidden");
+}
+
+async function promptPwaInstall() {
+  if (isStandalonePwaMode()) {
+    showTitleToast("✅ 你目前已在已安裝的離線 App 模式中遊玩！", "ok", 5000);
+    return { ok: true, outcome: "already-installed" };
+  }
+  if (deferredInstallPrompt) {
+    try {
+      deferredInstallPrompt.prompt();
+      const choice = await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+      if (choice && choice.outcome === "accepted") {
+        if ($btnInstallPwa) $btnInstallPwa.classList.add("hidden");
+        showTitleToast("✅ 已接受安裝離線 App！安裝完成後可從桌面直接離線遊玩並自動更新。", "ok", 7000);
+        return { ok: true, outcome: "accepted" };
+      }
+      showTitleToast("ℹ️ 已取消安裝，之後隨時可再點此按鈕安裝離線 App。", "info", 5000);
+      return { ok: false, outcome: "dismissed" };
+    } catch (e) {
+      showTitleToast("⚠️ 無法開啟安裝對話框，請透過瀏覽器選單手動『安裝應用程式』。", "error", 6500);
+      return { ok: false, outcome: "error" };
+    }
+  }
+  if (isIosSafariBrowser() && window.location.protocol === "https:") {
+    showTitleToast(
+      "📱 iOS 安裝步驟：點擊 Safari 工具列的「分享」按鈕（方框向上箭頭）→ 往下滑選擇「加入主畫面」→ 點擊「新增」，即可離線遊玩並自動更新！",
+      "info",
+      11000
+    );
+    return { ok: true, outcome: "ios-guide" };
+  }
+  showTitleToast("ℹ️ 請透過瀏覽器網址列右側或選單中的「安裝應用程式／加入主畫面」進行安裝。", "info", 6500);
+  return { ok: false, outcome: "unavailable" };
+}
+
+async function checkForUpdates() {
+  if (!swRegistrationRef || typeof swRegistrationRef.update !== "function") {
+    return { ok: false, hasUpdate: false };
+  }
+  try {
+    await swRegistrationRef.update();
+    if (swRegistrationRef.waiting) {
+      showPwaUpdateBanner(swRegistrationRef.waiting);
+      return { ok: true, hasUpdate: true };
+    }
+    return { ok: true, hasUpdate: false };
+  } catch (e) {
+    return { ok: false, hasUpdate: false };
+  }
+}
+
+function initPwaAndOfflineControls() {
+  if ($btnDownloadOffline) {
+    $btnDownloadOffline.onclick = () => {
+      downloadOfflineSingleFile();
+    };
+  }
+  if ($btnInstallPwa) {
+    $btnInstallPwa.onclick = () => {
+      promptPwaInstall();
+    };
+  }
+  if ($btnPwaApplyUpdate) {
+    $btnPwaApplyUpdate.onclick = () => {
+      if (pendingWaitingWorker) {
+        pendingWaitingWorker.postMessage({ type: "SKIP_WAITING" });
+      } else if (swRegistrationRef && swRegistrationRef.waiting) {
+        swRegistrationRef.waiting.postMessage({ type: "SKIP_WAITING" });
+      }
+      hidePwaUpdateBanner();
+    };
+  }
+  if ($btnPwaDismissUpdate) {
+    $btnPwaDismissUpdate.onclick = hidePwaUpdateBanner;
+  }
+
+  // 單一檔案版或非安全協定（file:）下不註冊 Service Worker，避免無謂 console 報錯
+  if (isSingleFileRuntime() || !isPwaOriginSupported()) {
+    return;
+  }
+
+  // iOS Safari（HTTPS 且尚未安裝為獨立 App）：顯示安裝按鈕，點擊呈現加入主畫面步驟
+  if (isIosSafariBrowser() && window.location.protocol === "https:" && !isStandalonePwaMode() && $btnInstallPwa) {
+    $btnInstallPwa.classList.remove("hidden");
+  }
+
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    if ($btnInstallPwa && !isStandalonePwaMode()) {
+      $btnInstallPwa.classList.remove("hidden");
+    }
+  });
+
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    if ($btnInstallPwa) $btnInstallPwa.classList.add("hidden");
+    showTitleToast("🎉 《勇者與魔王》離線 App 安裝完成！往後斷網也能開啟，連網時自動檢查更新。", "ok", 7500);
+  });
+
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (swControllerReloading) return;
+      swControllerReloading = true;
+      window.location.reload();
+    });
+
+    navigator.serviceWorker.register("./sw.js").then((reg) => {
+      swRegistrationRef = reg;
+      if (reg.waiting && navigator.serviceWorker.controller) {
+        showPwaUpdateBanner(reg.waiting);
+      }
+      reg.addEventListener("updatefound", () => {
+        const newWorker = reg.installing;
+        if (!newWorker) return;
+        newWorker.addEventListener("statechange", () => {
+          if (newWorker.state === "installed" && navigator.serviceWorker.controller) {
+            showPwaUpdateBanner(newWorker);
+          }
+        });
+      });
+    }).catch(() => {
+      // 忽略受限瀏覽器環境下的 SW 註冊失敗，維持純網頁與單檔下載正常運作
+    });
+  }
+}
+
+initPwaAndOfflineControls();
+window.OfflineSystem = {
+  version: GAME_VERSION,
+  isSingleFileRuntime,
+  buildCleanOfflineHtml,
+  downloadOfflineSingleFile,
+  promptPwaInstall,
+  checkForUpdates,
+};

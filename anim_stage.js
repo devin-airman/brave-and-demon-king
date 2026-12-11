@@ -14,13 +14,24 @@
   let ready = false;
 
   // 載入精靈圖片
-  const IMG = { bg: null, bgSanctuary: null, hero: { erosion: [], walk: [], atk: [] }, boss1: { idle: [], atk: [], stab: [] }, monsters: {} };
+  const IMG = { bg: null, bgSanctuary: null, portalV5: null, hero: { erosion: [], walk: [], atk: [] }, boss1: { idle: [], atk: [], stab: [] }, monsters: {} };
   function loadImg(src) { const i = new Image(); i.src = src; return i; }
   function initSprites() {
     const S = window.SPRITES_V2;
     if (!S) return;
     IMG.bg = loadImg(S.bg);
     if (S.bgSanctuary) IMG.bgSanctuary = loadImg(S.bgSanctuary);
+    if (S.portalV5 && S.portalV5.bg && Array.isArray(S.portalV5.stages)) {
+      const pv = S.portalV5;
+      IMG.portalV5 = {
+        bg: loadImg(pv.bg),
+        cw: pv.cw || 172,
+        ch: pv.ch || 196,
+        footX: pv.footX || 76,
+        footY: pv.footY || 189,
+        stages: pv.stages.map(arr => arr.map(loadImg)),
+      };
+    }
     IMG.hero.erosion = S.hero.erosion.map(loadImg);
     IMG.hero.walk = S.hero.walk.map(arr => arr.map(loadImg));
     IMG.hero.atk  = S.hero.atk.map(arr => arr.map(loadImg));
@@ -43,6 +54,24 @@
   const bCanvas = document.createElement("canvas");
   bCanvas.width = BW; bCanvas.height = BH;
   const bctx = bCanvas.getContext("2d");
+
+  // v5 走廊走過傳送門：4.4s 沉穩單次播放常數、離屏光影緩衝（預配 172×196 零每幀重配）與固定粒子表
+  const PORTAL_DUR = 4.4;
+  const PORTAL_SEC_PER_FRAME = 0.30;
+  const PORTAL_SCALE = 1.5; // 640x280 原畫對齊 960x420 舞台
+  const portalWorkCv = document.createElement("canvas");
+  portalWorkCv.width = 172; portalWorkCv.height = 196;
+  const portalWorkCtx = portalWorkCv.getContext("2d");
+  const PORTAL_RNG = [];
+  for (let i = 0; i < 48; i++) {
+    const s1 = Math.sin(i * 12.9898 + 1.1) * 43758.5453;
+    const s2 = Math.sin(i * 78.233 + 2.9) * 24634.6345;
+    PORTAL_RNG.push({
+      r1: s1 - Math.floor(s1),
+      r2: s2 - Math.floor(s2),
+      phase: (s1 - Math.floor(s1)) * Math.PI * 2,
+    });
+  }
 
   // Boss #02 文字魔王活體文字節點
   const GLITCH_CHARS = ["@", "$", "+", "%", "^", "&", "¥", "#", "!", "?", "§", "¤", "0", "1", "※", "≠"];
@@ -110,6 +139,7 @@
     dust: [],
   };
   let pendingTimers = [];
+  let portalResolve = null;
   function scheduleStageTimer(fn, ms) {
     const id = setTimeout(() => {
       pendingTimers = pendingTimers.filter(t => t !== id);
@@ -121,6 +151,282 @@
   function clearStageTimers() {
     pendingTimers.forEach(id => clearTimeout(id));
     pendingTimers = [];
+  }
+  function finishPortalWalk() {
+    const cb = portalResolve;
+    portalResolve = null;
+    if (S.heroMode === "portal") {
+      S.heroMode = "idle";
+      S.heroT = 0;
+      S.lastStepIdx = -1;
+    }
+    if (cb) cb();
+  }
+
+  function clampNum(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function lerpNum(a, b, t) { return a + (b - a) * t; }
+  function smoothstepNum(a, b, x) {
+    const t = clampNum((x - a) / (b - a), 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+
+  // v5 戰鬥勇者 5 階段侵蝕 100% 統一之 60fps 走廊穿門過場（±0px 零抖動、bobY = 0、4.4s 沉穩單次播放）
+  function drawPortalV5Stage(er) {
+    const pv = IMG.portalV5;
+    const stIdx = Math.max(0, Math.min(3, er));
+    const p = clampNum(S.heroT / PORTAL_DUR, 0, 1);
+    const fxT = S.heroT;
+
+    ctx.fillStyle = "#040407";
+    ctx.fillRect(0, 0, W, H);
+
+    // 1. 乾淨哥德走廊與右側傳送門背景（除零防呆）
+    if (pv && pv.bg && pv.bg.complete && pv.bg.naturalHeight > 0) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(pv.bg, 0, 0, W, H);
+      ctx.restore();
+    }
+
+    // 2. 計算 4.4s 沉穩步速與真左右腳 4 格交替（640x280 原畫座標系，嚴格 bobY = 0）
+    const START_X = 90, DOOR_X = 486, ENTER_X = 562, PORTAL_WALL_X = 532, GROUND_Y = 266;
+    let x = ENTER_X;
+    if (p < 0.74) {
+      x = lerpNum(START_X, DOOR_X, p / 0.74);
+    } else if (p < 0.96) {
+      x = lerpNum(DOOR_X, ENTER_X, (p - 0.74) / 0.22);
+    }
+
+    const walkT = p * PORTAL_DUR;
+    const fIdx = Math.floor(walkT / PORTAL_SEC_PER_FRAME) % 4;
+    const localP = (walkT % PORTAL_SEC_PER_FRAME) / PORTAL_SEC_PER_FRAME;
+    const prox = clampNum((x - START_X) / (DOOR_X - START_X), 0, 1);
+    const isContact = (fIdx === 0 || fIdx === 2);
+    const stepImpact = (isContact && localP < 0.40 && p < 0.80) ? Math.sin((localP / 0.40) * Math.PI) : 0;
+
+    const clipScreenX = PORTAL_WALL_X * PORTAL_SCALE;
+    const heroVis = clampNum(1 - smoothstepNum(0.88, 0.99, p), 0, 1);
+
+    // 3. 腳底接地陰影（於光門平面精準裁切）
+    if (heroVis > 0.02) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, clipScreenX, H);
+      ctx.clip();
+      ctx.fillStyle = `rgba(4,4,9,${(0.62 * heroVis).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.ellipse(x * PORTAL_SCALE, (GROUND_Y + 1) * PORTAL_SCALE, 48, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 4. 著地像素石塵（僅踏地格 F1/F3 觸發，侵蝕 >= 50% 混入血紅微粒）
+    if (stepImpact > 0.08) {
+      ctx.save();
+      for (let i = 0; i < 6; i++) {
+        const r = PORTAL_RNG[i + 36];
+        const dx = (r.r1 - 0.5) * 40 - (1 - stepImpact) * 16;
+        const dy = -(1 - stepImpact) * (6 + r.r2 * 12);
+        ctx.fillStyle = er >= 2 && i % 3 === 0
+          ? `rgba(239,68,68,${(stepImpact * 0.55).toFixed(2)})`
+          : `rgba(148,144,152,${(stepImpact * 0.52).toFixed(2)})`;
+        ctx.fillRect(Math.round((x * PORTAL_SCALE + dx) / 3) * 3, Math.round((GROUND_Y * PORTAL_SCALE + dy) / 3) * 3, 3, 3);
+      }
+      ctx.restore();
+    }
+
+    // 5. 繪製與戰鬥造型 100% 統一之去背勇者精靈（bobY = 0、距離漸亮逆光、垂直門面 2×2 電離裁切）
+    const spr = pv && pv.stages && pv.stages[stIdx] ? pv.stages[stIdx][fIdx] : null;
+    if (spr && spr.complete && spr.naturalHeight > 0) {
+      const cw = pv.cw, ch = pv.ch;
+      const drawX = Math.round(x - pv.footX);
+      const drawY = Math.round(GROUND_Y - pv.footY);
+
+      if (portalWorkCv.width !== cw || portalWorkCv.height !== ch) {
+        portalWorkCv.width = cw;
+        portalWorkCv.height = ch;
+      } else {
+        portalWorkCtx.clearRect(0, 0, cw, ch);
+      }
+      portalWorkCtx.imageSmoothingEnabled = false;
+      portalWorkCtx.drawImage(spr, 0, 0);
+
+      // 左側保留 0.42 暗影層次，確保 50%/75% 血紅裂痕與銀白長劍清晰可見
+      const darkAmt = (1 - smoothstepNum(0.0, 0.78, prox)) * 0.42;
+      if (darkAmt > 0.01) {
+        portalWorkCtx.save();
+        portalWorkCtx.globalCompositeOperation = "source-atop";
+        portalWorkCtx.fillStyle = `rgba(6,5,12,${darkAmt.toFixed(3)})`;
+        portalWorkCtx.fillRect(0, 0, cw, ch);
+        portalWorkCtx.restore();
+      }
+
+      const rimAmt = smoothstepNum(0.16, 1.0, prox);
+      if (rimAmt > 0.02) {
+        portalWorkCtx.save();
+        portalWorkCtx.globalCompositeOperation = "source-atop";
+        const rg = portalWorkCtx.createLinearGradient(cw * 0.28, 0, cw * 0.94, 0);
+        rg.addColorStop(0, "rgba(0,0,0,0)");
+        rg.addColorStop(0.58, `rgba(192,132,252,${(rimAmt * 0.24).toFixed(3)})`);
+        rg.addColorStop(1, `rgba(250,244,255,${(rimAmt * 0.62).toFixed(3)})`);
+        portalWorkCtx.fillStyle = rg;
+        portalWorkCtx.fillRect(0, 0, cw, ch);
+        portalWorkCtx.restore();
+      }
+
+      const localWallX = Math.round(PORTAL_WALL_X - drawX);
+      const dissWidth = p > 0.72 ? 26 : 10;
+      if (localWallX < cw + dissWidth) {
+        const imgData = portalWorkCtx.getImageData(0, 0, cw, ch);
+        const d = imgData.data;
+        const tSeed = Math.floor(fxT * 18) * 13;
+        for (let py = 0; py < ch; py++) {
+          const by = py >> 1;
+          for (let px = Math.max(0, localWallX - dissWidth); px < cw; px++) {
+            const idx = (py * cw + px) * 4;
+            if (d[idx + 3] < 20) continue;
+            if (px >= localWallX) { d[idx + 3] = 0; continue; }
+            const prog = clampNum((px - (localWallX - dissWidth)) / dissWidth, 0, 1);
+            const bx = px >> 1;
+            const hash = (((bx * 37 + by * 17 + tSeed) ^ (bx * 11)) & 31) / 31;
+            if (prog > 0.16 && hash < prog * 1.08) { d[idx + 3] = 0; continue; }
+            if (prog > 0.28) {
+              const g = clampNum(prog * 1.35, 0, 1);
+              d[idx]     = Math.round(lerpNum(d[idx],     252, g));
+              d[idx + 1] = Math.round(lerpNum(d[idx + 1], 238, g * 0.92));
+              d[idx + 2] = Math.round(lerpNum(d[idx + 2], 255, g));
+            }
+          }
+        }
+        portalWorkCtx.putImageData(imgData, 0, 0);
+      }
+
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(
+        portalWorkCv,
+        Math.round(drawX * PORTAL_SCALE),
+        Math.round(drawY * PORTAL_SCALE),
+        Math.round(cw * PORTAL_SCALE),
+        Math.round(ch * PORTAL_SCALE)
+      );
+      ctx.restore();
+    }
+
+    // 6. 傳送門脈動、單調外擴電弧漣漪與電離光塵
+    ctx.save();
+    ctx.globalCompositeOperation = "screen";
+
+    const pulse = 0.14 + 0.09 * Math.sin(fxT * 7);
+    const dg = ctx.createLinearGradient(W * 0.76, 0, W, 0);
+    dg.addColorStop(0, "rgba(0,0,0,0)");
+    dg.addColorStop(0.55, `rgba(192,132,252,${pulse.toFixed(3)})`);
+    dg.addColorStop(1, `rgba(248,242,255,${(pulse * 1.4).toFixed(3)})`);
+    ctx.fillStyle = dg;
+    ctx.fillRect(W * 0.75, 0, W * 0.25, H);
+
+    if (p >= 0.72 && p <= 0.86) {
+      const touchU = (p - 0.72) / 0.14;
+      const rad = 14 + touchU * 52;
+      const alpha = Math.sin(touchU * Math.PI);
+      const rx = (PORTAL_WALL_X - 2) * PORTAL_SCALE;
+      const ry = 165 * PORTAL_SCALE;
+      ctx.strokeStyle = `rgba(245,236,255,${(alpha * 0.88).toFixed(3)})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(rx, ry, rad * 0.42, rad, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      for (let i = 0; i < 14; i++) {
+        const r = PORTAL_RNG[i + 12];
+        const ang = r.r1 * Math.PI * 2;
+        const dist = 8 + touchU * (28 + r.r2 * 44);
+        const sx = rx + Math.cos(ang) * dist * 0.55;
+        const sy = ry + Math.sin(ang) * dist;
+        ctx.fillStyle = i % 2 === 0 ? `rgba(255,255,255,${alpha.toFixed(3)})` : `rgba(192,132,252,${alpha.toFixed(3)})`;
+        ctx.fillRect(Math.round(sx / 3) * 3, Math.round(sy / 3) * 3, 3, 3);
+      }
+    }
+
+    if (p > 0.74) {
+      const eu = smoothstepNum(0.74, 0.98, p);
+      const fade = Math.sin(eu * Math.PI);
+      for (let i = 0; i < 34; i++) {
+        const r = PORTAL_RNG[i];
+        const sx = (PORTAL_WALL_X - 8 - r.r1 * 28) * PORTAL_SCALE + ((fxT * 105 + r.r2 * 130) % 72);
+        const sy = (76 + r.r2 * 188) * PORTAL_SCALE + Math.sin(fxT * 7 + r.phase) * 7;
+        const len = 6 + (i % 4) * 6;
+        const a = (0.36 + 0.64 * fade) * (0.5 + 0.5 * Math.sin(fxT * 11 + r.phase));
+        ctx.fillStyle = i % 2 === 0 ? `rgba(250,245,255,${a.toFixed(3)})` : `rgba(192,132,252,${a.toFixed(3)})`;
+        ctx.fillRect(Math.round(sx / 3) * 3, Math.round(sy / 3) * 3, len, 3);
+      }
+    }
+
+    for (let i = 0; i < 20; i++) {
+      const r = PORTAL_RNG[i + 24];
+      const prog = (fxT * (0.4 + r.r2 * 0.5) + r.r1) % 1;
+      const px = W * 0.79 + r.r1 * W * 0.17 - prog * 34;
+      const py = H * 0.94 - prog * H * 0.88;
+      const a = Math.sin(prog * Math.PI) * 0.80;
+      ctx.fillStyle = i % 2 === 0 ? `rgba(255,255,255,${a.toFixed(3)})` : `rgba(192,132,252,${a.toFixed(3)})`;
+      ctx.fillRect(Math.round(px / 3) * 3, Math.round(py / 3) * 3, 3, 3);
+    }
+
+    if (p > 0.93) {
+      const wA = smoothstepNum(0.93, 1.0, p) * 0.42;
+      ctx.fillStyle = `rgba(246,240,255,${wA.toFixed(3)})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+    ctx.restore();
+
+    // 7. 第 5 階段（100% 完全文字化）：方案 A 紫紅脈動氣場 ＋ 14 枚跟隨勇者移動的浮動活體字元
+    if (er === 4 && heroVis > 0.04) {
+      const trackX = Math.min(clipScreenX - 18, x * PORTAL_SCALE);
+      const trackY = 174 * PORTAL_SCALE;
+      ctx.save();
+      ctx.globalCompositeOperation = "screen";
+      const pulse100 = 0.86 + 0.14 * Math.sin(fxT * 4.2);
+      const eg = ctx.createRadialGradient(trackX, trackY, 14, trackX, trackY, 220 * pulse100);
+      eg.addColorStop(0, `rgba(224,64,251,${(0.38 * heroVis).toFixed(3)})`);
+      eg.addColorStop(0.50, `rgba(220,38,38,${(0.28 * heroVis).toFixed(3)})`);
+      eg.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = eg;
+      ctx.fillRect(0, 0, W, H);
+
+      const edge = ctx.createRadialGradient(W * 0.5, H * 0.5, H * 0.36, W * 0.5, H * 0.5, W * 0.64);
+      edge.addColorStop(0, "rgba(0,0,0,0)");
+      edge.addColorStop(1, `rgba(190,18,60,${(0.30 * heroVis).toFixed(3)})`);
+      ctx.fillStyle = edge;
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.globalCompositeOperation = "source-over";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (let i = 0; i < 14; i++) {
+        const r = PORTAL_RNG[i];
+        const prog = (fxT * (0.48 + r.r2 * 0.42) + r.r1) % 1;
+        const ox = (r.r1 - 0.5) * 185 + Math.sin(fxT * 4.5 + r.phase) * 14;
+        const oy = (r.r2 - 0.5) * 215 - prog * 58;
+        const gx = clampNum(trackX + ox, 24, W - 28);
+        const gy = clampNum(trackY + oy, 30, H - 16);
+        const ga = Math.sin(prog * Math.PI) * (0.58 + 0.42 * Math.sin(fxT * 6 + r.phase)) * heroVis;
+        ctx.font = `bold ${15 + (i % 3) * 2}px monospace`;
+        ctx.fillStyle = i % 4 === 0
+          ? `rgba(255,228,248,${ga.toFixed(3)})`
+          : (i % 2 === 0 ? `rgba(255,77,109,${ga.toFixed(3)})` : `rgba(224,64,251,${ga.toFixed(3)})`);
+        ctx.shadowColor = i % 3 === 0 ? "#e040fb" : "#ff1744";
+        ctx.shadowBlur = 9;
+        const ch = HERO_100_GLYPHS[(i + Math.floor(fxT * 2.4)) % HERO_100_GLYPHS.length];
+        ctx.fillText(ch, Math.round(gx), Math.round(gy));
+      }
+      ctx.restore();
+    }
+
+    // 8. 暗黑哥德暗角收邊
+    const vig = ctx.createRadialGradient(W / 2, H / 2, H * 0.44, W / 2, H / 2, W * 0.64);
+    vig.addColorStop(0, "rgba(0,0,0,0)");
+    vig.addColorStop(1, "rgba(4,4,8,0.44)");
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, W, H);
   }
 
   function easeOutCubic(x) { return 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3); }
@@ -366,6 +672,15 @@
 
       ctx.save();
       ctx.translate(sx, sy);
+
+      // v5 走廊走過傳送門過場：整張 960×420 舞台直接渲染 5 階段戰甲勇者走廊穿門（跳過舊背景與背面勇者重複繪製）
+      if (S.heroMode === "portal" && IMG.portalV5) {
+        drawPortalV5Stage(Math.max(0, Math.min(4, S.erosionStage)));
+        ctx.restore();
+        requestAnimationFrame(tick);
+        return;
+      }
+
       ctx.fillStyle = "#000"; ctx.fillRect(-20, -20, W + 40, H + 40);
       const isSanctuaryBg = (S.floor >= 6 || S.enemyKind === "boss1" || S.enemyKind === "boss2");
       const activeBg = (isSanctuaryBg && IMG.bgSanctuary && IMG.bgSanctuary.complete && IMG.bgSanctuary.naturalHeight > 0)
@@ -628,8 +943,18 @@
         collapsed = !collapsed;
         wrapEl.classList.toggle("collapsed", collapsed);
         toggleBtn.textContent = collapsed ? "🎬 展開舞台" : "🎬 收合舞台";
+        if (collapsed && S.heroMode === "portal") {
+          clearStageTimers();
+          finishPortalWalk();
+        }
       };
     }
+    canvas.addEventListener("click", () => {
+      if (S.heroMode === "portal" && S.heroT > 0.25) {
+        clearStageTimers();
+        finishPortalWalk();
+      }
+    });
     initSprites();
     updateHudLabel();
     requestAnimationFrame(tick);
@@ -639,6 +964,7 @@
     mount,
     resetStage(floor, floorName, textEquipCount) {
       clearStageTimers();
+      portalResolve = null;
       S.floor = floor || 1;
       if (floorName) S.floorName = floorName;
       S.erosionStage = Math.max(0, Math.min(4, textEquipCount || 0));
@@ -746,6 +1072,12 @@
     },
     playPortalWalk(nextFloor, nextFloorName) {
       return new Promise(resolve => {
+        clearStageTimers();
+        if (portalResolve) {
+          const prev = portalResolve;
+          portalResolve = null;
+          prev();
+        }
         S.enemyKind = "none"; S.enemyMode = "idle";
         if (nextFloor) S.floor = nextFloor;
         if (nextFloorName) S.floorName = nextFloorName;
@@ -756,8 +1088,9 @@
           return;
         }
         S.heroMode = "portal"; S.heroT = 0; S.lastStepIdx = -1;
+        portalResolve = resolve;
         updateHudLabel();
-        scheduleStageTimer(resolve, 2550);
+        scheduleStageTimer(finishPortalWalk, IMG.portalV5 ? 4450 : 2550);
       });
     },
     playHeroVictory() {
