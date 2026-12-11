@@ -1,5 +1,9 @@
 /* ===== 基本樣式：黑底白字終端機風格 ===== */
 * { box-sizing: border-box; margin: 0; padding: 0; }
+/* 手機版修正：關閉行動瀏覽器預設的藍色點擊高亮（全螢幕可點擊層如劇情黑幕、骰子／抽牌動畫、舞台畫布被點擊時會整片閃藍） */
+*, *::before, *::after { -webkit-tap-highlight-color: transparent; }
+html { -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+button, canvas, #story, #dice, #poker-draw, #fade, #battle-intro-overlay { touch-action: manipulation; }
 html, body { height: 100%; }
 body {
   background: #000;
