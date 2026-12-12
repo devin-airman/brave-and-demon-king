@@ -3615,3 +3615,145 @@ body.endgame-stage-boss2-rage #battle-drawer {
     justify-content: flex-end;
   }
 }
+
+/* =========================================================
+   遊戲內「退出」彈窗（替代原頂部存檔鈕：存檔並退出／直接退出／返回）
+   ========================================================= */
+#exit-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.88);
+  z-index: 39;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+}
+#exit-modal.hidden { display: none; }
+.exit-modal-box {
+  width: 100%;
+  max-width: 540px;
+  max-height: 88vh;
+  max-height: 88dvh;
+  background: #08090f;
+  border: 1px solid #ffd23f;
+  box-shadow: 0 0 28px rgba(0, 0, 0, 0.92), 0 0 14px rgba(255, 210, 63, 0.22);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 3px;
+}
+.exit-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 15px;
+  border-bottom: 1px solid #2b2d3c;
+  background: linear-gradient(180deg, #121420 0%, #0a0b12 100%);
+  color: #ffe58f;
+  font-weight: bold;
+  font-size: 16px;
+}
+.exit-modal-body {
+  padding: 14px 15px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.exit-menu-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.exit-choice-btn {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 12px 14px;
+  background: #0f111a;
+  border: 1px solid #3c4156;
+  color: #e8e8e8;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  border-radius: 3px;
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.exit-choice-btn .exit-btn-main {
+  font-size: 15.5px;
+  font-weight: bold;
+}
+.exit-choice-btn .exit-btn-sub {
+  font-size: 12.5px;
+  color: #a8b0c4;
+  line-height: 1.45;
+}
+.exit-choice-btn.is-save {
+  border-color: #ffd23f;
+  background: linear-gradient(180deg, #1b1607 0%, #0d0b04 100%);
+}
+.exit-choice-btn.is-save .exit-btn-main { color: #ffe58f; }
+.exit-choice-btn.is-direct {
+  border-color: #a83244;
+  background: linear-gradient(180deg, #1b0a0e 0%, #0e0608 100%);
+}
+.exit-choice-btn.is-direct .exit-btn-main { color: #ff8a98; }
+.exit-choice-btn.is-direct.is-confirming {
+  border-color: #ff4d6d;
+  background: #3a0d17;
+  box-shadow: 0 0 14px rgba(255, 77, 109, 0.35);
+}
+.exit-choice-btn.is-direct.is-confirming .exit-btn-main { color: #fff; }
+.exit-choice-btn.is-direct.is-confirming .exit-btn-sub { color: #ffd1d9; }
+.exit-choice-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+@media (hover: hover) and (pointer: fine) {
+  .exit-choice-btn.is-save:not(:disabled):hover {
+    background: #2b220a;
+    box-shadow: 0 0 12px rgba(255, 210, 63, 0.28);
+  }
+  .exit-choice-btn.is-direct:not(:disabled):hover {
+    background: #2b0e15;
+    border-color: #ff4d6d;
+  }
+  .exit-choice-btn.is-cancel:hover {
+    background: #1a1e2e;
+    border-color: #7c85a6;
+  }
+}
+.exit-slots-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.exit-slots-view.hidden,
+.exit-menu-actions.hidden { display: none; }
+.exit-slots-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.exit-slots-hint {
+  font-size: 13px;
+  color: #d6dce8;
+}
+.exit-slots-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+@media (max-width: 480px) {
+  .exit-modal-box {
+    max-height: 92dvh;
+  }
+  .exit-choice-btn {
+    padding: 11px 12px;
+  }
+}

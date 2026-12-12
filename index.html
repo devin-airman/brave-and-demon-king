@@ -212,6 +212,46 @@
   </div>
 </div>
 
+<!-- 遊戲內退出視窗（存檔並退出／直接退出放棄本局／返回遊戲） -->
+<div id="exit-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="exit-modal-title">
+  <div class="exit-modal-box">
+    <div class="exit-modal-header">
+      <span id="exit-modal-title">🚪 退出目前冒險</span>
+      <button type="button" id="btn-close-exit" class="mini-btn">✕ 返回</button>
+    </div>
+    <div class="exit-modal-body">
+      <div id="exit-modal-notice" class="save-notice hidden"></div>
+      <div id="exit-modal-toast" class="save-toast hidden" aria-live="polite"></div>
+
+      <div id="exit-menu-view" class="exit-menu-actions">
+        <button type="button" id="btn-exit-save" class="exit-choice-btn is-save">
+          <span class="exit-btn-main">💾 存檔並退出</span>
+          <span class="exit-btn-sub">選擇自動存檔或手動存檔槽 1–3，儲存後返回標題</span>
+        </button>
+        <button type="button" id="btn-exit-direct" class="exit-choice-btn is-direct">
+          <span class="exit-btn-main">🚪 直接退出（放棄本局）</span>
+          <span class="exit-btn-sub">清除本局自動存檔並返回標題（手動存檔槽 1–3 保留）</span>
+        </button>
+        <button type="button" id="btn-exit-cancel" class="exit-choice-btn is-cancel">
+          <span class="exit-btn-main">↩ 返回遊戲</span>
+          <span class="exit-btn-sub">關閉視窗並繼續目前冒險</span>
+        </button>
+      </div>
+
+      <div id="exit-slots-view" class="exit-slots-view hidden">
+        <div class="exit-slots-topbar">
+          <span class="exit-slots-hint">請選擇要儲存的槽位，選好後將直接返回標題：</span>
+          <button type="button" id="btn-exit-slots-back" class="mini-btn">← 返回選項</button>
+        </div>
+        <div id="exit-slot-list" class="save-slots-container"></div>
+        <div class="exit-slots-footer">
+          <button type="button" id="btn-exit-export-json" class="save-tool-btn">📤 順便匯出存檔 (.json)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- 待辦 #23 新增：PWA 新版本自動更新非侵入式橫幅 -->
 <div id="pwa-update-banner" class="pwa-update-banner hidden" role="status" aria-live="polite">
   <span id="pwa-update-text">✨ 偵測到新版《勇者與魔王》，點擊立即更新（存檔完整保留）</span>

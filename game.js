@@ -1027,6 +1027,7 @@ function jumpToTesterFloor(targetFloor, targetRound = 1) {
   runSessionId++;
   closeTesterModal();
   if (typeof closeSaveModal === "function") closeSaveModal();
+  if (typeof closeExitModal === "function") closeExitModal();
   isAtSafeCheckpoint = false;
   latestSafeSnapshot = null;
   isBattleDrawerActive = false;
@@ -1203,7 +1204,7 @@ function renderStatus() {
           <button type="button" class="mini-btn" id="btn-toggle-skill"></button>
           <button type="button" class="mini-btn" id="btn-toggle-equip"></button>
           <button type="button" class="mini-btn" id="btn-open-history">歷史對話</button>
-          <button type="button" class="mini-btn" id="btn-open-save">存檔</button>
+          <button type="button" class="mini-btn" id="btn-open-exit">退出</button>
         </div>
       </div>
       <div class="bars-row">
@@ -1249,8 +1250,10 @@ function renderStatus() {
     }
     const $btnHist = document.getElementById("btn-open-history");
     if ($btnHist) $btnHist.onclick = openHistoryModal;
-    const $btnSave = document.getElementById("btn-open-save");
-    if ($btnSave) $btnSave.onclick = () => openSaveModal("game");
+    const $btnExit = document.getElementById("btn-open-exit");
+    if ($btnExit) $btnExit.onclick = () => {
+      if (typeof openExitModal === "function") openExitModal();
+    };
   }
 
   const $title = document.getElementById("hero-panel-title");
@@ -2302,6 +2305,7 @@ function newGame(selectedMode) {
   closeSkillChoiceModal();
   closeAccessoryChoiceModal();
   if (typeof closeSaveModal === "function") closeSaveModal();
+  if (typeof closeExitModal === "function") closeExitModal();
   latestSafeSnapshot = null;
   isAtSafeCheckpoint = false;
   lastHeroHp = HERO_BASE.hp;
@@ -5991,6 +5995,277 @@ window.SaveSystem = {
 };
 
 /* =========================================================
+   遊戲內「退出」視窗模組（存檔並退出／直接退出放棄本局／返回）
+   ========================================================= */
+const $exitModal = document.getElementById("exit-modal");
+const $btnCloseExit = document.getElementById("btn-close-exit");
+const $exitModalNotice = document.getElementById("exit-modal-notice");
+const $exitModalToast = document.getElementById("exit-modal-toast");
+const $exitMenuView = document.getElementById("exit-menu-view");
+const $exitSlotsView = document.getElementById("exit-slots-view");
+const $btnExitSave = document.getElementById("btn-exit-save");
+const $btnExitDirect = document.getElementById("btn-exit-direct");
+const $btnExitCancel = document.getElementById("btn-exit-cancel");
+const $btnExitSlotsBack = document.getElementById("btn-exit-slots-back");
+const $exitSlotList = document.getElementById("exit-slot-list");
+const $btnExitExportJson = document.getElementById("btn-exit-export-json");
+
+let pendingExitConfirm = null;
+let exitToastTimer = null;
+
+function clearPendingExitConfirm() {
+  if (pendingExitConfirm && pendingExitConfirm.timerId) {
+    clearTimeout(pendingExitConfirm.timerId);
+  }
+  pendingExitConfirm = null;
+}
+
+function showExitToast(message, isError = false) {
+  if (!$exitModalToast) return;
+  if (exitToastTimer) clearTimeout(exitToastTimer);
+  $exitModalToast.textContent = message;
+  $exitModalToast.classList.toggle("is-error", !!isError);
+  $exitModalToast.classList.remove("hidden");
+  exitToastTimer = setTimeout(() => {
+    if ($exitModalToast) $exitModalToast.classList.add("hidden");
+  }, 4000);
+}
+
+function armExitConfirm(confirmKey, onExpireRender) {
+  clearPendingExitConfirm();
+  const timerId = setTimeout(() => {
+    pendingExitConfirm = null;
+    if ($exitModal && !$exitModal.classList.contains("hidden") && typeof onExpireRender === "function") {
+      onExpireRender();
+    }
+  }, 3500);
+  pendingExitConfirm = { key: confirmKey, timerId };
+  if (typeof onExpireRender === "function") onExpireRender();
+}
+
+function exitToTitleClean(clearAuto) {
+  clearPendingExitConfirm();
+  closeExitModal();
+  closeSaveModal();
+  closeHistoryModal();
+  closeTesterModal();
+  closeSkillChoiceModal();
+  closeAccessoryChoiceModal();
+  if (clearAuto) {
+    clearAutoSave();
+    latestSafeSnapshot = null;
+    isAtSafeCheckpoint = false;
+  }
+  runSessionId++;
+  isBattleDrawerActive = false;
+  if ($battleIntroOverlay) $battleIntroOverlay.classList.remove("active");
+  if ($battleDrawer) $battleDrawer.classList.remove("open");
+  enemy = null;
+  goTitle();
+}
+
+function renderExitNotice() {
+  if (!$exitModalNotice) return;
+  const notices = [];
+  let isWarn = false;
+  if (saveStorageRestricted) {
+    notices.push("⚠️ 瀏覽器目前限制本機存檔，建議於「存檔並退出」內順便匯出 .json 備份。");
+    isWarn = true;
+  }
+  if (!isAtSafeCheckpoint && latestSafeSnapshot && !gameOver) {
+    notices.push("⚔️ 目前正處於戰鬥或事件中：「存檔並退出」將保存本回合開始前的安全節點。");
+  } else if (gameOver || !latestSafeSnapshot) {
+    notices.push("ℹ️ 本局已結束或尚未進入安全節點，目前僅提供「直接退出」或「返回遊戲」。");
+  }
+  if (notices.length > 0) {
+    $exitModalNotice.innerHTML = notices.map(t => `<div>${escapeHtml(t)}</div>`).join("");
+    $exitModalNotice.classList.toggle("is-warn", isWarn);
+    $exitModalNotice.classList.remove("hidden");
+  } else {
+    $exitModalNotice.textContent = "";
+    $exitModalNotice.classList.add("hidden");
+  }
+}
+
+function renderExitMenuView() {
+  if ($exitMenuView) $exitMenuView.classList.remove("hidden");
+  if ($exitSlotsView) $exitSlotsView.classList.add("hidden");
+  renderExitNotice();
+
+  const canSaveHere = !!latestSafeSnapshot && !gameOver;
+  if ($btnExitSave) $btnExitSave.disabled = !canSaveHere;
+
+  if ($btnExitDirect) {
+    const isConfirming = !!(pendingExitConfirm && pendingExitConfirm.key === "direct-exit");
+    $btnExitDirect.classList.toggle("is-confirming", isConfirming);
+    const $main = $btnExitDirect.querySelector(".exit-btn-main");
+    const $sub = $btnExitDirect.querySelector(".exit-btn-sub");
+    if ($main) {
+      $main.textContent = isConfirming ? "⚠️ 確認直接退出（放棄本局）？" : "🚪 直接退出（放棄本局）";
+    }
+    if ($sub) {
+      $sub.textContent = isConfirming
+        ? "再次點擊將清除本局自動存檔並返回標題（手動存檔槽 1–3 不受影響）"
+        : "清除本局自動存檔並返回標題（手動存檔槽 1–3 保留）";
+    }
+  }
+}
+
+function renderExitSlotPicker() {
+  if (!$exitSlotList) return;
+  if ($exitMenuView) $exitMenuView.classList.add("hidden");
+  if ($exitSlotsView) $exitSlotsView.classList.remove("hidden");
+  renderExitNotice();
+
+  const store = getSaveStore();
+  let html = "";
+
+  // 1. 自動存檔槽
+  const autoRec = store.auto;
+  html += `
+    <div class="save-slot-card is-auto${autoRec ? " has-data" : ""}">
+      <div class="save-slot-top">
+        <span class="save-slot-title">⭐ 自動存檔</span>
+        <span class="save-slot-time">${autoRec ? escapeHtml(formatSaveTimestamp(autoRec.savedAt)) : "尚無紀錄"}</span>
+      </div>
+      ${autoRec ? buildSaveCardMetaHtml(autoRec) : '<div class="save-slot-empty">儲存至自動存檔，標題頁將顯示「繼續冒險」。</div>'}
+      <div class="save-slot-actions">
+        <button type="button" class="save-act-btn btn-save" data-exit-slot="auto">存至自動存檔並退出</button>
+      </div>
+    </div>`;
+
+  // 2. 手動存檔槽 1～3
+  for (let i = 0; i < SAVE_MANUAL_SLOT_COUNT; i++) {
+    const rec = store.slots[i];
+    const confirmKey = `exit-overwrite-${i}`;
+    const isConfirming = !!(pendingExitConfirm && pendingExitConfirm.key === confirmKey);
+    const btnLabel = isConfirming ? "確認覆蓋並退出？" : (rec ? "覆蓋此槽並退出" : "存至此槽並退出");
+
+    html += `
+      <div class="save-slot-card${rec ? " has-data" : ""}">
+        <div class="save-slot-top">
+          <span class="save-slot-title">📌 手動存檔槽 ${i + 1}</span>
+          <span class="save-slot-time">${rec ? escapeHtml(formatSaveTimestamp(rec.savedAt)) : "空槽位"}</span>
+        </div>
+        ${rec ? buildSaveCardMetaHtml(rec) : '<div class="save-slot-empty">空槽位，點擊即可儲存當前安全節點並返回標題。</div>'}
+        <div class="save-slot-actions">
+          <button type="button" class="save-act-btn btn-save${isConfirming ? " is-confirming" : ""}" data-exit-slot="${i}">${btnLabel}</button>
+        </div>
+      </div>`;
+  }
+
+  $exitSlotList.innerHTML = html;
+
+  $exitSlotList.querySelectorAll("button[data-exit-slot]").forEach(btn => {
+    btn.onclick = () => {
+      const target = btn.dataset.exitSlot;
+      if (!latestSafeSnapshot || gameOver) {
+        showExitToast("目前沒有可儲存的安全進度。", true);
+        return;
+      }
+      if (target === "auto") {
+        clearPendingExitConfirm();
+        writeAutoSave(latestSafeSnapshot);
+        exitToTitleClean(false);
+        return;
+      }
+      const idx = parseInt(target, 10);
+      const curStore = getSaveStore();
+      const hasExisting = !!(curStore.slots[idx]);
+      const confirmKey = `exit-overwrite-${idx}`;
+      if (hasExisting && (!pendingExitConfirm || pendingExitConfirm.key !== confirmKey)) {
+        armExitConfirm(confirmKey, renderExitSlotPicker);
+        return;
+      }
+      clearPendingExitConfirm();
+      const res = saveCurrentToSlot(idx);
+      if (res.ok) {
+        writeAutoSave(latestSafeSnapshot);
+        exitToTitleClean(false);
+      } else {
+        showExitToast(res.error || "儲存失敗。", true);
+      }
+    };
+  });
+}
+
+function openExitModal() {
+  if (!$exitModal) return;
+  clearPendingExitConfirm();
+  if ($exitModalToast) $exitModalToast.classList.add("hidden");
+  renderExitMenuView();
+  $exitModal.classList.remove("hidden");
+}
+
+function closeExitModal() {
+  clearPendingExitConfirm();
+  if ($exitModal) $exitModal.classList.add("hidden");
+}
+
+if ($btnCloseExit) $btnCloseExit.onclick = closeExitModal;
+if ($btnExitCancel) $btnExitCancel.onclick = closeExitModal;
+if ($exitModal) {
+  $exitModal.addEventListener("click", e => {
+    if (e.target === $exitModal) closeExitModal();
+  });
+}
+if ($btnExitSave) {
+  $btnExitSave.onclick = () => {
+    if (!latestSafeSnapshot || gameOver) {
+      showExitToast("目前沒有可儲存的安全進度。", true);
+      return;
+    }
+    clearPendingExitConfirm();
+    renderExitSlotPicker();
+  };
+}
+if ($btnExitDirect) {
+  $btnExitDirect.onclick = () => {
+    const confirmKey = "direct-exit";
+    if (!pendingExitConfirm || pendingExitConfirm.key !== confirmKey) {
+      armExitConfirm(confirmKey, renderExitMenuView);
+      return;
+    }
+    exitToTitleClean(true);
+  };
+}
+if ($btnExitSlotsBack) {
+  $btnExitSlotsBack.onclick = () => {
+    clearPendingExitConfirm();
+    renderExitMenuView();
+  };
+}
+if ($btnExitExportJson) {
+  $btnExitExportJson.onclick = () => {
+    const ok = exportCurrentJson();
+    if (ok) {
+      showExitToast("已匯出 .json 存檔備份，可接著選擇槽位退出！", false);
+    } else {
+      showExitToast("目前沒有可匯出的安全進度。", true);
+    }
+  };
+}
+
+window.ExitModal = {
+  open: openExitModal,
+  close: closeExitModal,
+  exitDirect: () => exitToTitleClean(true),
+  saveAndExit: (slotKey = "auto") => {
+    if (!latestSafeSnapshot || gameOver) return false;
+    if (slotKey === "auto") {
+      writeAutoSave(latestSafeSnapshot);
+      exitToTitleClean(false);
+      return true;
+    }
+    const res = saveCurrentToSlot(slotKey);
+    if (!res.ok) return false;
+    writeAutoSave(latestSafeSnapshot);
+    exitToTitleClean(false);
+    return true;
+  },
+};
+
+/* =========================================================
    待辦 #23 新增：方案 2B — 一鍵下載單檔離線版 ＋ PWA 離線安裝與自動更新（gemini_v3）
    ========================================================= */
 const OFFLINE_FILENAME = "勇者與魔王_v3_離線版.html";
@@ -6083,7 +6358,7 @@ async function buildCleanOfflineHtml() {
 
       const hideIds = [
         "intro-screen", "compendium-screen", "game",
-        "save-modal", "history-modal", "tester-modal",
+        "save-modal", "exit-modal", "history-modal", "tester-modal",
         "equip-anim-overlay", "text-fade-overlay", "skill-acquire-overlay",
         "btn-continue", "btn-install-pwa", "title-toast", "pwa-update-banner",
       ];
@@ -6104,7 +6379,7 @@ async function buildCleanOfflineHtml() {
 
       const clearIds = [
         "status", "log", "battle-log", "choices",
-        "history-content", "tester-floor-list", "save-slots-container",
+        "history-content", "tester-floor-list", "save-slots-container", "exit-slot-list",
         "fx-flight-layer", "title-logo", "title-sub", "intro-box", "compendium-box",
         "battle-drawer-title",
       ];

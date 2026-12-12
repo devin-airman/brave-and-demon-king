@@ -1,7 +1,7 @@
 /* =========================================================
    《勇者與魔王》PWA Service Worker（離線快取 ＋ GitHub 自動更新）
    ========================================================= */
-const SW_VERSION = "v3.0.1"; // 每次更新推上 GitHub 時只需將此版本號 +1，玩家連網重開即會自動更新
+const SW_VERSION = "v3.0.2"; // 每次更新推上 GitHub 時只需將此版本號 +1，玩家連網重開即會自動更新
 const CACHE_NAME = "brave-vs-demon-" + SW_VERSION;
 const CACHE_PREFIX = "brave-vs-demon-";
 
